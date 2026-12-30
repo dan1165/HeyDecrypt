@@ -1,0 +1,876 @@
+diff --git a/cmd/common.go b/cmd/common.go
+index b419e7a..f36719b 100644
+--- a/cmd/common.go
++++ b/cmd/common.go
+@@ -24,6 +24,8 @@ import (
+ var dependencies = Dependencies{}
+ var keychainPassphrase string
+ 
++var outputWriter io.Writer = os.Stdout
++
+ type Dependencies struct {
+ 	Logger    log.Logger
+ 	OS        operatingsystem.OperatingSystem
+@@ -39,9 +41,9 @@ func newLogger(format OutputFormat, verbose bool) log.Logger {
+ 
+ 	switch format {
+ 	case OutputFormatJSON:
+-		writer = zerolog.SyncWriter(os.Stdout)
++		writer = zerolog.SyncWriter(outputWriter)
+ 	case OutputFormatText:
+-		writer = log.NewWriter()
++		writer = log.NewWriterTo(outputWriter)
+ 	}
+ 
+ 	return log.NewLogger(log.Args{
+diff --git a/cmd/heydecrypt_bridge.go b/cmd/heydecrypt_bridge.go
+new file mode 100644
+index 0000000..0b33824
+--- /dev/null
++++ b/cmd/heydecrypt_bridge.go
+@@ -0,0 +1,108 @@
++package cmd
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	"path/filepath"
++	"sync"
++
++	"github.com/byteness/keyring"
++	cookiejar "github.com/juju/persistent-cookiejar"
++	"github.com/majd/ipatool/v2/pkg/appstore"
++	"github.com/majd/ipatool/v2/pkg/keychain"
++	"github.com/majd/ipatool/v2/pkg/util/machine"
++	"github.com/majd/ipatool/v2/pkg/util/operatingsystem"
++	"github.com/spf13/cobra"
++)
++
++var bridgeRunLock sync.Mutex
++
++// bridgeInit replaces init with a non-panicking version so the app can show
++// the real reason if state, cookies or the keyring cannot be initialised.
++func bridgeInit(cmd *cobra.Command) error {
++	verbose := cmd.Flag("verbose").Value.String() == "true"
++	format, err := OutputFormatFromString(cmd.Flag("format").Value.String())
++	if err != nil {
++		return fmt.Errorf("output format: %w", err)
++	}
++	dependencies.Logger = newLogger(format, verbose)
++	dependencies.OS = operatingsystem.New()
++	dependencies.Machine = machine.New(machine.Args{OS: dependencies.OS})
++	stateDirectory, err := prepareStateDirectory(dependencies.OS, dependencies.Machine.HomeDirectory())
++	if err != nil {
++		return fmt.Errorf("state directory: %w", err)
++	}
++	jar, err := cookiejar.New(&cookiejar.Options{Filename: filepath.Join(stateDirectory, CookieJarFileName)})
++	if err != nil {
++		return fmt.Errorf("cookie jar: %w", err)
++	}
++	dependencies.CookieJar = jar
++	ring, err := openKeyring(keyring.Config{
++		AllowedBackends:          []keyring.BackendType{keyring.FileBackend},
++		ServiceName:              KeychainServiceName,
++		KeychainTrustApplication: true,
++		FileDir:                  stateDirectory,
++		FilePasswordFunc: func(string) (string, error) {
++			if keychainPassphrase == "" {
++				return "", fmt.Errorf("keychain passphrase missing")
++			}
++			return keychainPassphrase, nil
++		},
++	})
++	if err != nil {
++		return fmt.Errorf("keyring: %w", err)
++	}
++	dependencies.Keychain = keychain.New(keychain.Args{Keyring: ring, Label: KeychainServiceName})
++	dependencies.AppStore = appstore.NewAppStore(appstore.Args{
++		CookieJar:       dependencies.CookieJar,
++		OperatingSystem: dependencies.OS,
++		Keychain:        dependencies.Keychain,
++		Machine:         dependencies.Machine,
++	})
++	return nil
++}
++
++// BridgeRun executes one ipatool command line in-process and captures its
++// JSON log output. It is used by the iOS c-archive bridge.
++func BridgeRun(args []string, out io.Writer) (code int) {
++	bridgeRunLock.Lock()
++	defer bridgeRunLock.Unlock()
++
++	previous := outputWriter
++	outputWriter = out
++	defer func() {
++		outputWriter = previous
++		if recovered := recover(); recovered != nil {
++			data, _ := json.Marshal(map[string]any{
++				"level":   "error",
++				"error":   fmt.Sprintf("engine panic: %v", recovered),
++				"success": false,
++			})
++			_, _ = out.Write(append(data, '\n'))
++			code = 70
++		}
++	}()
++
++	cmd := rootCmd()
++	cmd.AddCommand(newCommerceHistoryCommand())
++	cmd.PersistentPreRun = nil
++	cmd.PersistentPreRunE = func(c *cobra.Command, _ []string) error {
++		ctx := context.WithValue(context.Background(), interactiveKey, false)
++		c.SetContext(ctx)
++		return bridgeInit(c)
++	}
++	cmd.SetArgs(args)
++	cmd.SetOut(io.Discard)
++	cmd.SetErr(io.Discard)
++	err := cmd.Execute()
++	if err != nil {
++		if dependencies.Logger == nil {
++			dependencies.Logger = newLogger(OutputFormatJSON, false)
++		}
++		dependencies.Logger.Error().Err(err).Bool("success", false).Send()
++		return 1
++	}
++	return 0
++}
+diff --git a/cmd/heydecrypt_history.go b/cmd/heydecrypt_history.go
+new file mode 100644
+index 0000000..446b647
+--- /dev/null
++++ b/cmd/heydecrypt_history.go
+@@ -0,0 +1,502 @@
++package cmd
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net/http"
++	"net/url"
++	"sort"
++	"strconv"
++	"strings"
++	"time"
++
++	"github.com/majd/ipatool/v2/pkg/appstore"
++	"github.com/spf13/cobra"
++)
++
++type commercePrice struct {
++	ID       int64   `json:"id"`
++	Price    float64 `json:"price"`
++	Currency string  `json:"currency,omitempty"`
++	Source   string  `json:"source"`
++}
++
++type commercePage struct {
++	Complete bool
++	Invoices int
++	Prices   []commercePrice
++}
++
++type commerceHistoryOutput struct {
++	Apps     []commercePrice `json:"apps"`
++	Invoices int             `json:"invoices"`
++	Complete bool            `json:"complete"`
++	Error    string          `json:"error,omitempty"`
++}
++
++func newCommerceHistoryCommand() *cobra.Command {
++	return &cobra.Command{
++		Use:    "__commerce_history",
++		Hidden: true,
++		Args:   cobra.NoArgs,
++		RunE: func(cmd *cobra.Command, _ []string) error {
++			ctx, cancel := context.WithTimeout(cmd.Context(), 45*time.Second)
++			defer cancel()
++			output := runCommerceHistory(ctx)
++			data, err := json.Marshal(output)
++			if err != nil {
++				return err
++			}
++			_, err = fmt.Fprintln(outputWriter, string(data))
++			return err
++		},
++	}
++}
++
++func runCommerceHistory(ctx context.Context) commerceHistoryOutput {
++	output := commerceHistoryOutput{Complete: true}
++	raw, err := dependencies.Keychain.Get("account")
++	if err != nil {
++		output.Error = "not signed in"
++		return output
++	}
++	var account appstore.Account
++	if err := json.Unmarshal(raw, &account); err != nil || account.Email == "" || account.DirectoryServicesID == "" || account.PasswordToken == "" {
++		output.Error = "saved App Store session is incomplete; sign in again"
++		return output
++	}
++
++	cookies := map[string]string{}
++	addCookies := func(list []*http.Cookie) {
++		for _, c := range list {
++			if c != nil && c.Name != "" {
++				cookies[c.Name] = c.Value
++			}
++		}
++	}
++	pod := strings.TrimSpace(account.Pod)
++	for _, host := range []string{"buy.itunes.apple.com", "pd.itunes.apple.com", commerceHost(pod)} {
++		if hostURL, parseErr := url.Parse("https://" + host); parseErr == nil {
++			addCookies(dependencies.CookieJar.Cookies(hostURL))
++		}
++	}
++	if pod == "" {
++		pod = podFromCookies(cookies)
++	}
++
++	merged := map[int64]commercePrice{}
++	client := &http.Client{
++		Timeout: 20 * time.Second,
++		CheckRedirect: func(*http.Request, []*http.Request) error {
++			return http.ErrUseLastResponse
++		},
++	}
++
++	nowYear := time.Now().Year()
++	consecutiveFailures := 0
++	for year := nowYear; year >= 2008; year-- {
++		if ctx.Err() != nil {
++			output.Complete = false
++			break
++		}
++		seenOrders := map[string]bool{}
++		yearFailed := false
++		for page := 0; page <= 30; page++ {
++			data, err := fetchCommercePage(ctx, client, &account, &pod, cookies, addCookies, year, page)
++			if err != nil {
++				output.Complete = false
++				yearFailed = true
++				break
++			}
++			parsed, err := parseCommercePage(data, seenOrders)
++			if err != nil {
++				output.Complete = false
++				yearFailed = true
++				break
++			}
++			consecutiveFailures = 0
++			output.Invoices += parsed.Invoices
++			for _, price := range parsed.Prices {
++				existing, ok := merged[price.ID]
++				if !ok || (price.Price > 0 && existing.Price <= 0) {
++					merged[price.ID] = price
++				}
++			}
++			if parsed.Complete {
++				break
++			}
++		}
++		if yearFailed {
++			consecutiveFailures++
++			if consecutiveFailures >= 2 {
++				break
++			}
++		}
++	}
++
++	for _, price := range merged {
++		output.Apps = append(output.Apps, price)
++	}
++	sort.Slice(output.Apps, func(i, j int) bool { return output.Apps[i].ID < output.Apps[j].ID })
++	if len(output.Apps) == 0 && output.Complete {
++		output.Complete = false
++	}
++	return output
++}
++
++func podFromCookies(cookies map[string]string) string {
++	for name, value := range cookies {
++		if strings.EqualFold(name, "itspod") && digitsOnly(value) {
++			return value
++		}
++	}
++	return ""
++}
++
++func digitsOnly(value string) bool {
++	if value == "" {
++		return false
++	}
++	for _, r := range value {
++		if r < '0' || r > '9' {
++			return false
++		}
++	}
++	return true
++}
++
++func commerceHost(pod string) string {
++	if digitsOnly(pod) {
++		return "p" + pod + "-buy.itunes.apple.com"
++	}
++	return "buy.itunes.apple.com"
++}
++
++func fetchCommercePage(
++	ctx context.Context,
++	client *http.Client,
++	account *appstore.Account,
++	pod *string,
++	cookies map[string]string,
++	addCookies func([]*http.Cookie),
++	year int,
++	page int,
++) ([]byte, error) {
++	buildURL := func(host string) string {
++		q := url.Values{}
++		q.Set("isDeepLink", "false")
++		q.Set("isJsonApiFormat", "true")
++		q.Set("range", fmt.Sprintf("%d-all", year))
++		if page > 0 {
++			q.Set("page", strconv.Itoa(page))
++		}
++		return "https://" + host + "/commerce/account/purchases?" + q.Encode()
++	}
++	cookieHeader := func() string {
++		names := make([]string, 0, len(cookies))
++		for name := range cookies {
++			names = append(names, name)
++		}
++		sort.Strings(names)
++		parts := make([]string, 0, len(names))
++		for _, name := range names {
++			parts = append(parts, name+"="+cookies[name])
++		}
++		return strings.Join(parts, "; ")
++	}
++	makeRequest := func(target string) (*http.Request, error) {
++		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
++		if err != nil {
++			return nil, err
++		}
++		req.Header.Set("User-Agent", "Configurator/2.21 (Macintosh; OS X 15.2; 24C5089c) AppleWebKit/0620.1.16.11.6")
++		req.Header.Set("Accept", "*/*")
++		req.Header.Set("Accept-Language", "en-us")
++		req.Header.Set("X-Dsid", account.DirectoryServicesID)
++		if account.StoreFront != "" {
++			req.Header.Set("X-Apple-Store-Front", account.StoreFront)
++		}
++		if account.PasswordToken != "" {
++			req.Header.Set("X-Token", account.PasswordToken)
++		}
++		if header := cookieHeader(); header != "" {
++			req.Header.Set("Cookie", header)
++		}
++		return req, nil
++	}
++	send := func(target string) ([]byte, *http.Response, error) {
++		req, err := makeRequest(target)
++		if err != nil {
++			return nil, nil, err
++		}
++		resp, err := client.Do(req)
++		if err != nil {
++			return nil, nil, err
++		}
++		defer resp.Body.Close()
++		addCookies(resp.Cookies())
++		if headerPod := strings.TrimSpace(resp.Header.Get("pod")); digitsOnly(headerPod) {
++			*pod = headerPod
++		}
++		if location := resp.Header.Get("Location"); location != "" {
++			if loc, parseErr := url.Parse(location); parseErr == nil && loc.Host != "" {
++				if p := commercePodFromHost(loc.Host); p != "" {
++					*pod = p
++				}
++			}
++		}
++		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
++		return body, resp, readErr
++	}
++
++	host := commerceHost(*pod)
++	target := buildURL(host)
++	body, resp, err := send(target)
++	if err != nil {
++		return nil, err
++	}
++	if (resp.StatusCode == http.StatusNotFound || resp.StatusCode >= 500) && *pod != "" {
++		*pod = ""
++		target = buildURL("buy.itunes.apple.com")
++		body, resp, err = send(target)
++		if err != nil {
++			return nil, err
++		}
++	}
++	for hops := 0; hops < 4 && resp.StatusCode >= 300 && resp.StatusCode < 400; hops++ {
++		location := resp.Header.Get("Location")
++		next, parseErr := url.Parse(location)
++		if parseErr != nil {
++			return nil, fmt.Errorf("invalid redirect")
++		}
++		if resp.Request != nil && resp.Request.URL != nil {
++			next = resp.Request.URL.ResolveReference(next)
++		}
++		lowerHost := strings.ToLower(next.Hostname())
++		if next.Scheme != "https" || !(lowerHost == "itunes.apple.com" || strings.HasSuffix(lowerHost, ".itunes.apple.com")) {
++			return nil, fmt.Errorf("unexpected redirect host")
++		}
++		body, resp, err = send(next.String())
++		if err != nil {
++			return nil, err
++		}
++	}
++	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
++		return nil, fmt.Errorf("purchase history HTTP %d", resp.StatusCode)
++	}
++	return body, nil
++}
++
++func commercePodFromHost(host string) string {
++	lower := strings.ToLower(host)
++	if !strings.HasPrefix(lower, "p") || !strings.HasSuffix(lower, "-buy.itunes.apple.com") {
++		return ""
++	}
++	digits := strings.TrimSuffix(strings.TrimPrefix(lower, "p"), "-buy.itunes.apple.com")
++	if digitsOnly(digits) {
++		return digits
++	}
++	return ""
++}
++
++func parseCommercePage(data []byte, seenOrders map[string]bool) (commercePage, error) {
++	var root struct {
++		Data struct {
++			Attributes map[string]any `json:"attributes"`
++		} `json:"data"`
++	}
++	if err := json.Unmarshal(data, &root); err != nil {
++		return commercePage{}, err
++	}
++	attributes := root.Data.Attributes
++	if attributes == nil {
++		return commercePage{}, fmt.Errorf("purchase history response has no attributes")
++	}
++	page := commercePage{Complete: true}
++	if v, ok := attributes["is-complete"].(bool); ok {
++		page.Complete = v
++	} else if v, ok := attributes["isComplete"].(bool); ok {
++		page.Complete = v
++	}
++	purchases, _ := attributes["purchases"].([]any)
++	for _, rawInvoice := range purchases {
++		invoice, ok := rawInvoice.(map[string]any)
++		if !ok {
++			continue
++		}
++		orderID := firstString(invoice, "order-id", "orderId")
++		if orderID != "" {
++			if seenOrders[orderID] {
++				continue
++			}
++			seenOrders[orderID] = true
++		}
++		page.Invoices++
++
++		items, _ := invoice["items"].([]any)
++		appItems := make([]map[string]any, 0)
++		for _, rawItem := range items {
++			item, ok := rawItem.(map[string]any)
++			if !ok {
++				continue
++			}
++			if isCommerceAppKind(firstString(item, "kind")) {
++				appItems = append(appItems, item)
++			}
++		}
++		invoiceTotal, invoiceHasTotal := firstMoney(invoice,
++			"total", "order-total", "orderTotal", "invoice-total", "invoiceTotal",
++			"total-price", "totalPrice", "grand-total", "grandTotal", "total-amount", "totalAmount", "amount", "subtotal", "subTotal")
++		invoiceCurrency := firstString(invoice, "currency", "currency-code", "currencyCode")
++
++		for _, item := range appItems {
++			idText := firstID(item)
++			id, err := strconv.ParseInt(idText, 10, 64)
++			if err != nil || id <= 0 {
++				continue
++			}
++			price, priced := firstMoney(item,
++				"price", "item-price", "itemPrice", "purchase-price", "purchasePrice",
++				"price-paid", "pricePaid", "paid-price", "paidPrice", "sale-price", "salePrice",
++				"your-price", "yourPrice", "amount", "paid")
++			currency := firstString(item, "currency", "currency-code", "currencyCode")
++			source := "item"
++			if !priced && invoiceHasTotal {
++				switch {
++				case invoiceTotal == 0:
++					price = 0
++					priced = true
++					source = "invoice"
++					if currency == "" {
++						currency = invoiceCurrency
++					}
++				case len(items) == 1 && len(appItems) == 1:
++					price = invoiceTotal
++					priced = true
++					source = "invoice"
++					if currency == "" {
++						currency = invoiceCurrency
++					}
++				}
++			}
++			if priced {
++				page.Prices = append(page.Prices, commercePrice{ID: id, Price: price, Currency: currency, Source: source})
++			}
++		}
++	}
++	return page, nil
++}
++
++func isCommerceAppKind(kind string) bool {
++	normalized := strings.ToLower(strings.TrimSpace(kind))
++	if normalized == "" {
++		return false
++	}
++	switch normalized {
++	case "ios app", "ipad app", "mac app", "apple tv app", "tvos app", "universal app", "app":
++		return true
++	}
++	return strings.HasSuffix(normalized, " app")
++}
++
++func firstString(object map[string]any, keys ...string) string {
++	for _, key := range keys {
++		value, ok := object[key]
++		if !ok || value == nil {
++			continue
++		}
++		switch typed := value.(type) {
++		case string:
++			if trimmed := strings.TrimSpace(typed); trimmed != "" {
++				return trimmed
++			}
++		case float64:
++			return strconv.FormatFloat(typed, 'f', -1, 64)
++		case json.Number:
++			return typed.String()
++		}
++	}
++	return ""
++}
++
++func firstID(object map[string]any) string {
++	for _, key := range []string{"item-id", "itemId", "adam-id", "adamId", "id"} {
++		value, ok := object[key]
++		if !ok || value == nil {
++			continue
++		}
++		switch typed := value.(type) {
++		case string:
++			if digitsOnly(strings.TrimSpace(typed)) {
++				return strings.TrimSpace(typed)
++			}
++		case float64:
++			return strconv.FormatInt(int64(typed), 10)
++		case json.Number:
++			if digitsOnly(typed.String()) {
++				return typed.String()
++			}
++		}
++	}
++	return ""
++}
++
++func firstMoney(object map[string]any, keys ...string) (float64, bool) {
++	for _, key := range keys {
++		value, ok := object[key]
++		if !ok || value == nil {
++			continue
++		}
++		if amount, valid := parseMoney(value); valid {
++			return amount, true
++		}
++	}
++	return 0, false
++}
++
++func parseMoney(value any) (float64, bool) {
++	switch typed := value.(type) {
++	case float64:
++		return typed, true
++	case int:
++		return float64(typed), true
++	case int64:
++		return float64(typed), true
++	case json.Number:
++		if f, err := typed.Float64(); err == nil {
++			return f, true
++		}
++	case string:
++		text := strings.TrimSpace(typed)
++		if text == "" {
++			return 0, false
++		}
++		lower := strings.ToLower(text)
++		if strings.Contains(lower, "free") {
++			return 0, true
++		}
++		var b strings.Builder
++		for _, r := range text {
++			if (r >= '0' && r <= '9') || r == '.' || r == ',' || r == '-' {
++				b.WriteRune(r)
++			}
++		}
++		cleaned := b.String()
++		if cleaned == "" || cleaned == "-" {
++			return 0, false
++		}
++		if strings.Contains(cleaned, ",") {
++			if strings.Contains(cleaned, ".") {
++				cleaned = strings.ReplaceAll(cleaned, ",", "")
++			} else {
++				cleaned = strings.Replace(cleaned, ",", ".", 1)
++			}
++		}
++		if f, err := strconv.ParseFloat(cleaned, 64); err == nil {
++			return f, true
++		}
++	}
++	return 0, false
++}
+diff --git a/cmd/keyring_ios.go b/cmd/keyring_ios.go
+index 85650cc..346f824 100644
+--- a/cmd/keyring_ios.go
++++ b/cmd/keyring_ios.go
+@@ -3,46 +3,19 @@ package cmd
+ import (
+ 	"fmt"
+ 
+-	gokeychain "github.com/byteness/go-keychain"
+ 	"github.com/byteness/keyring"
+ 	"github.com/majd/ipatool/v2/pkg/keychain"
+ )
+ 
+-// iosKeyring fixes the update query in keyring v1.9.0, which includes attributes
+-// that SecItemUpdate rejects on iOS (kSecMatchLimit and kSecReturnAttributes).
+-type iosKeyring struct {
+-	keyring.Keyring
+-	service string
+-}
+-
++// openKeyring on iOS uses the encrypted file backend inside the app sandbox so
++// the store session does not depend on Keychain access groups or signing
++// entitlements. The file lives in the app container and is encrypted with the
++// passphrase supplied through --keychain-passphrase.
+ func openKeyring(config keyring.Config) (keychain.Keyring, error) {
++	config.AllowedBackends = []keyring.BackendType{keyring.FileBackend}
+ 	ring, err := keyring.Open(config)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("open iOS keyring: %w", err)
+ 	}
+-
+-	return &iosKeyring{Keyring: ring, service: config.ServiceName}, nil
+-}
+-
+-func (k *iosKeyring) Set(item keyring.Item) error {
+-	query := gokeychain.NewItem()
+-	query.SetSecClass(gokeychain.SecClassGenericPassword)
+-	query.SetService(k.service)
+-	query.SetAccount(item.Key)
+-
+-	attributes := gokeychain.NewItem()
+-	attributes.SetData(item.Data)
+-	attributes.SetLabel(item.Label)
+-	attributes.SetDescription(item.Description)
+-
+-	err := gokeychain.UpdateItem(query, attributes)
+-	if err == gokeychain.ErrorItemNotFound {
+-		return k.Keyring.Set(item) //nolint:wrapcheck
+-	}
+-
+-	if err != nil {
+-		return fmt.Errorf("update iOS keyring item: %w", err)
+-	}
+-
+-	return nil
++	return ring, nil
+ }
+diff --git a/pkg/appstore/appstore_owned_apps.go b/pkg/appstore/appstore_owned_apps.go
+index 33d5d1e..bdacdaf 100644
+--- a/pkg/appstore/appstore_owned_apps.go
++++ b/pkg/appstore/appstore_owned_apps.go
+@@ -17,7 +17,7 @@ import (
+ 
+ const (
+ 	DefaultOwnedAppsLimit = 10
+-	MaxOwnedAppsLimit     = 100
++	MaxOwnedAppsLimit     = 5000
+ 
+ 	ownedAppsMediaKind       = 131072
+ 	ownedArcadeAppsMediaKind = 262144
+diff --git a/pkg/log/writer.go b/pkg/log/writer.go
+index 4b3ecb9..21bc584 100644
+--- a/pkg/log/writer.go
++++ b/pkg/log/writer.go
+@@ -26,6 +26,13 @@ func NewWriter() Writer {
+ 	}
+ }
+ 
++func NewWriterTo(w io.Writer) Writer {
++	return &writer{
++		stdOutWriter: zerolog.ConsoleWriter{Out: w},
++		stdErrWriter: zerolog.ConsoleWriter{Out: w},
++	}
++}
++
+ func (l *writer) Write(p []byte) (int, error) {
+ 	n, err := l.stdOutWriter.Write(p)
+ 	if err != nil {
+diff --git a/pkg/util/machine/mac_address_ios_fallback.go b/pkg/util/machine/mac_address_ios_fallback.go
+new file mode 100644
+index 0000000..da4e1db
+--- /dev/null
++++ b/pkg/util/machine/mac_address_ios_fallback.go
+@@ -0,0 +1,42 @@
++package machine
++
++import (
++	"crypto/rand"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++)
++
++// stableIOSMacAddress returns a persistent locally administered address when
++// iOS hides the hardware MAC (02:00:00:00:00:00) from getifaddrs. It is stored
++// beside the ipatool session so the machine GUID stays stable across launches.
++func stableIOSMacAddress(home string) (string, error) {
++	if home == "" {
++		return "", fmt.Errorf("empty home directory")
++	}
++	dir := filepath.Join(home, ".ipatool")
++	if err := os.MkdirAll(dir, 0o700); err != nil {
++		return "", err
++	}
++	path := filepath.Join(dir, "device-mac")
++	if data, err := os.ReadFile(path); err == nil {
++		text := strings.TrimSpace(string(data))
++		if len(text) == 17 && strings.Count(text, ":") == 5 {
++			return text, nil
++		}
++	}
++	buf := make([]byte, 5)
++	if _, err := rand.Read(buf); err != nil {
++		return "", err
++	}
++	parts := []string{"02"}
++	for _, b := range buf {
++		parts = append(parts, fmt.Sprintf("%02x", b))
++	}
++	address := strings.Join(parts, ":")
++	if err := os.WriteFile(path, []byte(address+"\n"), 0o600); err != nil {
++		return "", err
++	}
++	return address, nil
++}
+diff --git a/pkg/util/machine/machine.go b/pkg/util/machine/machine.go
+index 92ef904..460e2b1 100644
+--- a/pkg/util/machine/machine.go
++++ b/pkg/util/machine/machine.go
+@@ -49,6 +49,12 @@ func (m *machine) MacAddress() (string, error) {
+ 		}
+ 
+ 		m.macAddress, m.macAddressErr = selectMacAddress(interfaces, interfaceMacAddress)
++		if m.macAddressErr != nil && runtime.GOOS == "ios" {
++			if fallback, fallbackErr := stableIOSMacAddress(m.os.Getenv("HOME")); fallbackErr == nil {
++				m.macAddress = fallback
++				m.macAddressErr = nil
++			}
++		}
+ 	})
+ 
+ 	return m.macAddress, m.macAddressErr
+diff --git a/tools/heydecryptbridge/main.go b/tools/heydecryptbridge/main.go
+new file mode 100644
+index 0000000..a21f62e
+--- /dev/null
++++ b/tools/heydecryptbridge/main.go
+@@ -0,0 +1,70 @@
++// HeyDecrypt iOS bridge: exposes ipatool's CLI as an in-process C function.
++// Build with GOOS=ios GOARCH=arm64 CGO_ENABLED=1 and Unicorn interpreter lib.
++package main
++
++/*
++#include <stdint.h>
++*/
++import "C"
++
++import (
++	"bytes"
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"strings"
++	"unsafe"
++
++	"github.com/majd/ipatool/v2/cmd"
++)
++
++type bridgeRequest struct {
++	Home string   `json:"home"`
++	Args []string `json:"args"`
++}
++
++//export HeyDecryptRun
++func HeyDecryptRun(argsJSON *C.char, output *C.char, outputCap C.int32_t) C.int32_t {
++	if argsJSON == nil {
++		writeOutput(output, outputCap, `{"level":"error","error":"missing bridge arguments","success":false}`+"\n")
++		return 2
++	}
++	raw := strings.TrimSpace(C.GoString(argsJSON))
++	var args []string
++	if strings.HasPrefix(raw, "{") {
++		var request bridgeRequest
++		if err := json.Unmarshal([]byte(raw), &request); err != nil {
++			writeOutput(output, outputCap, `{"level":"error","error":"invalid bridge arguments","success":false}`+"\n")
++			return 2
++		}
++		args = request.Args
++		if request.Home != "" {
++			_ = os.Setenv("HOME", request.Home)
++			_ = os.Unsetenv("XDG_STATE_HOME")
++			_ = os.Unsetenv("XDG_DATA_HOME")
++			_ = os.MkdirAll(filepath.Join(request.Home, ".ipatool"), 0o700)
++		}
++	} else if err := json.Unmarshal([]byte(raw), &args); err != nil {
++		writeOutput(output, outputCap, `{"level":"error","error":"invalid bridge arguments","success":false}`+"\n")
++		return 2
++	}
++	var buffer bytes.Buffer
++	code := cmd.BridgeRun(args, &buffer)
++	writeOutput(output, outputCap, buffer.String())
++	return C.int32_t(code)
++}
++
++func writeOutput(output *C.char, capacity C.int32_t, text string) {
++	if output == nil || capacity < 2 {
++		return
++	}
++	size := int(capacity)
++	if size > 8<<20 {
++		size = 8 << 20
++	}
++	dst := unsafe.Slice((*byte)(unsafe.Pointer(output)), size)
++	n := copy(dst[:size-1], text)
++	dst[n] = 0
++}
++
++func main() {}

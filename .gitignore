@@ -1,0 +1,38 @@
+# Build outputs
+/.build/
+/.bsp/
+/xtool/
+/build/
+/dist/
+*.ipa
+*.tipa
+
+# Working engine sources (scripts/build-ios-engine.sh)
+/build/engine-src/
+
+# Xcode / SwiftPM user data
+DerivedData/
+xcuserdata/
+.swiftpm/configuration/registries.json
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+
+# Local/private files
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.cer
+*.key
+*.snapshot
+enrollment*
+.heydecrypt/
+.env
+.env.*
+.netrc
+
+# OS / editors / Python
+.DS_Store
+.vscode
+.idea
+*.swp
+__pycache__/
+*.pyc

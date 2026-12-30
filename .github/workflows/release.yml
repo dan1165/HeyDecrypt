@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Publish unsigned IPA
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fetch tags
+        run: git fetch --tags --force
+
+      - name: Check semantic version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="$(python3 -c "import plistlib; print(plistlib.load(open('Info.plist', 'rb'))['CFBundleShortVersionString'])")"
+          BUILD="$(python3 -c "import plistlib; print(plistlib.load(open('Info.plist', 'rb'))['CFBundleVersion'])")"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Release tag must use semantic versioning like v1.2.3 (got $TAG)" >&2
+            exit 1
+          fi
+          if [ "$TAG" != "v${VERSION}" ]; then
+            echo "Release tag $TAG does not match Info.plist version v${VERSION}" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$BUILD" | grep -Eq '^[1-9][0-9]*$'; then
+            echo "Info.plist CFBundleVersion must be a positive integer (got $BUILD)" >&2
+            exit 1
+          fi
+
+      - name: Install xtool
+        run: brew install xtool-org/tap/xtool
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          xtool --version
+          xtool sdk status || true
+
+      - name: Build unsigned IPA
+        run: ./scripts/build_ipa.sh
+
+      - name: Verify IPA structure
+        run: python3 scripts/verify_ipa.py
+
+      - name: Build changelog
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PREVIOUS="$(git tag --list 'v*' --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)"
+          {
+            echo "> **Beta:** HeyDecrypt is still in beta and will receive frequent updates. Features and behavior may change between releases."
+            echo
+            echo "**Supported iOS:** 16.0 – 27.3 RC (the range supported by the hotd0g exploit). Newer iOS versions are not supported."
+            echo
+            echo "**Tested on:** iPhone Air running iOS 27.2.1."
+            echo
+            echo "## HeyDecrypt ${TAG#v}"
+            echo
+            echo "Commit: \`${GITHUB_SHA}\`"
+            echo
+            if [ -n "$PREVIOUS" ]; then
+              echo "Changes since \`${PREVIOUS}\`:"
+              echo
+              git log --pretty=format:'- %s (%h)' "${PREVIOUS}..${TAG}"
+              echo
+              echo
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS}...${TAG}"
+            else
+              echo "Initial release."
+              echo
+              echo "- On-device FairPlay IPA decryption with an embedded Go/ipatool engine and Unicorn TCI"
+              echo "- App Store search, purchased apps split into paid and free, and purchase history amounts"
+              echo "- Native SwiftUI interface for iPhone on iOS 16.0 – 27.3 RC"
+              echo "- Save to Files, share, and decrypt an IPA already saved in Files"
+              echo "- In-app update checks with an update popup for newer GitHub releases"
+              echo "- \`NoCloudKit.dylib\` workaround for CloudKit-backed apps when re-signed"
+              echo
+              echo "**Install:** Download \`HeyDecrypt-${VERSION}-unsigned.ipa\`, sign it with your own certificate or Apple ID, and install on iOS 16.0 – 27.3 RC only. Tested on iPhone Air running iOS 27.2.1."
+              echo
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/commits/${TAG}"
+            fi
+          } > CHANGELOG.md
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="$(python3 -c "import plistlib; print(plistlib.load(open('Info.plist', 'rb')).get('CFBundleShortVersionString', '1.0.0'))")"
+          TITLE="HeyDecrypt ${TAG#v} (Beta)"
+          ASSETS=(
+            "dist/HeyDecrypt-${VERSION}-unsigned.ipa"
+            "dist/HeyDecrypt-${VERSION}-unsigned.ipa.sha256"
+            "dist/HeyDecrypt-unsigned.ipa"
+            "CHANGELOG.md"
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file CHANGELOG.md --prerelease=false
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "$TITLE" \
+              --notes-file CHANGELOG.md \
+              --target "$GITHUB_SHA"
+          fi
