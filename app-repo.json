@@ -21,7 +21,7 @@
       "category": "utilities",
       "version": "1.1.0",
       "versionDate": "2026-12-31T00:00:00Z",
-      "size": 13967200,
+      "size": 14112763,
       "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.1.0/HeyDecrypt-1.1.0-unsigned.ipa",
       "versions": [
         {
@@ -30,7 +30,7 @@
           "date": "2026-12-31",
           "localizedDescription": "Add TestFlight beta app download and decryption, top charts, all-region switching, app icons, bundle ID/URL search, older IPA versions, paid-app ownership lock, launch caching and UI polish.",
           "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.1.0/HeyDecrypt-1.1.0-unsigned.ipa",
-          "size": 13967200,
+          "size": 14112763,
           "minOSVersion": "16.0"
         },
         {
