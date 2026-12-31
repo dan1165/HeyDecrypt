@@ -104,31 +104,38 @@ Runs on pushes to `main`, pull requests, and manual dispatch:
 
 ### Release — `.github/workflows/release.yml`
 
-Runs when a tag matching `v*` is pushed:
+Runs on every push to `main`, on `v*` tags, and on manual dispatch.
 
-1. Checks the tag is `vX.Y.Z`, matches `Info.plist`, and `CFBundleVersion` is a positive integer.
-2. Installs xtool on `macos-26-intel`, builds the unsigned IPA with `scripts/build_ipa.sh`, and verifies it with `scripts/verify_ipa.py`.
-3. Generates `CHANGELOG.md`:
-   - For the first tag: initial-release notes for HeyDecrypt.
-   - For later tags: commits since the previous version tag, with a GitHub compare link.
-4. Creates or updates the GitHub release for the tag with the versioned IPA, stable-name IPA, checksum and `CHANGELOG.md`.
+1. **Check job (`ubuntu-latest`)** reads `Info.plist`.
+   - Validates semantic `CFBundleShortVersionString` and positive integer `CFBundleVersion`.
+   - On a `main` push: if a GitHub release for `v<version>` already exists, it stops; if not, it marks a release as needed.
+   - On a `v*` tag push: verifies the tag matches `Info.plist`, then rebuilds/updates that release.
+2. **Release job (`macos-26-intel`)** runs only when needed. It installs xtool, builds the unsigned IPA with `scripts/build_ipa.sh`, and verifies it with `scripts/verify_ipa.py`.
+3. Generates `CHANGELOG.md` from commits since the previous version tag (or initial-release notes for the first release).
+4. Creates the GitHub release and tag `v<version>` (or edits/uploads to an existing release) with the versioned IPA, stable-name IPA, checksum and `CHANGELOG.md`.
 
 Generated changelogs and GitHub releases include the beta notice, the supported iOS range (`16.0 – 27.3 RC`), and the tested device (`iPhone Air, iOS 27.2.1`). Release titles use the `(Beta)` suffix.
-
-After a release, update `altstore.json` and `app-repo.json` with the new version, build number, release date, download URL and exact IPA size so AltStore, SideStore and Feather users receive the new version.
 
 To cut a release:
 
 ```bash
-# 1. Update Info.plist (CFBundleShortVersionString and CFBundleVersion)
-git add Info.plist
+# 1. Update Info.plist version/build and altstore.json + app-repo.json
+make ipa   # optional local check; note the IPA size for the source files
+git add Info.plist altstore.json app-repo.json
 git commit -m "Release 1.0.1"
-git push origin main
 
-# 2. Tag the same commit and push the tag
+# 2. Push main; the workflow publishes the new version automatically
+git push origin main
+```
+
+Pushing the same version again does nothing. To rebuild or update an existing release, push its tag explicitly:
+
+```bash
 git tag v1.0.1
 git push origin v1.0.1
 ```
+
+After a release, confirm the size in `altstore.json` and `app-repo.json` matches the published IPA; macOS CI builds can differ slightly from local builds.
 
 The generated `CHANGELOG.md` is a release asset and is not committed to the repository.
 
