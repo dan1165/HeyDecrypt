@@ -116,6 +116,19 @@ git -C "$WORK/ipatool" apply "$ROOT/scripts/patches/ipatool-heydecrypt.patch"
   export CGO_LDFLAGS="-Wl,-force_load,$OUT/libunicorn.a -Wl,-export_dynamic"
   go build -trimpath -ldflags="-s -w" -buildmode=c-archive -o "$OUT/libheydecrypt_engine.a" ./tools/heydecryptbridge
 )
+# Go's c-archive writer produces a GNU archive whose member alignment
+# (4 bytes for go.o) is rejected by Apple's ld: "64-bit mach-o member ...
+# not 8-byte aligned". Repack every member in Darwin/BSD archive format so
+# each Mach-O starts on an 8-byte boundary on macOS runners as well as Linux.
+(
+  cd "$WORK"
+  rm -rf engine-ar
+  mkdir engine-ar
+  mv "$OUT/libheydecrypt_engine.a" engine-ar/original.a
+  cd engine-ar
+  llvm-ar x original.a
+  llvm-ar --format=darwin rcs "$OUT/libheydecrypt_engine.a" $(llvm-ar t original.a)
+)
 cp "$OUT/libheydecrypt_engine.h" "$ROOT/Sources/CEngine/include/heydecrypt_engine.h"
 rm -f "$OUT/libheydecrypt_engine.h"
 llvm-nm -g "$OUT/libheydecrypt_engine.a" | grep ' T _HeyDecryptRun$' >/dev/null
