@@ -12,6 +12,7 @@ struct PurchasedView: View {
     @EnvironmentObject private var model: AppModel
     @State private var query = ""
     @State private var filter: Filter = .all
+    @State private var versionApp: StoreApp?
 
     private var jobSheetPresented: Binding<Bool> {
         Binding(
@@ -50,6 +51,11 @@ struct PurchasedView: View {
 
     var body: some View {
         List {
+            if model.account.signedIn {
+                Section {
+                    SearchField(placeholder: "Search Purchases", text: $query)
+                }
+            }
             if !model.account.signedIn {
                 signInSection
             } else {
@@ -75,11 +81,6 @@ struct PurchasedView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Purchased")
-        .searchable(
-            text: $query,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Search Purchases"
-        )
         .refreshable {
             await model.loadOwnedApps(force: true)
         }
@@ -110,6 +111,12 @@ struct PurchasedView: View {
         .sheet(isPresented: jobSheetPresented) {
             JobProgressView()
                 .environmentObject(model)
+        }
+        .sheet(item: $versionApp) { app in
+            VersionPickerView(app: app)
+                .environmentObject(model)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
     }
 
@@ -245,6 +252,7 @@ struct PurchasedView: View {
                         app: app,
                         mode: rowMode,
                         onDecrypt: { Task { await model.beginAppStoreJob(app.asStoreApp) } },
+                        onVersions: { versionApp = app.asStoreApp },
                         onSetup: { model.selectedTab = .setup }
                     )
                 }
@@ -265,6 +273,7 @@ struct PurchasedView: View {
                         app: app,
                         mode: rowMode,
                         onDecrypt: { Task { await model.beginAppStoreJob(app.asStoreApp) } },
+                        onVersions: { versionApp = app.asStoreApp },
                         onSetup: { model.selectedTab = .setup }
                     )
                 }
@@ -285,6 +294,7 @@ struct PurchasedView: View {
                         app: app,
                         mode: rowMode,
                         onDecrypt: { Task { await model.beginAppStoreJob(app.asStoreApp) } },
+                        onVersions: { versionApp = app.asStoreApp },
                         onSetup: { model.selectedTab = .setup }
                     )
                 }
@@ -301,14 +311,12 @@ struct OwnedAppRow: View {
     let app: OwnedApp
     let mode: StoreAppRow.Mode
     let onDecrypt: () -> Void
+    let onVersions: () -> Void
     let onSetup: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "app.fill")
-                .font(.system(size: 30))
-                .foregroundStyle(.tint)
-                .frame(width: 44, height: 44)
+            AppIconView(url: app.iconURL, size: 44)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.name)
@@ -316,20 +324,39 @@ struct OwnedAppRow: View {
                 Text(app.subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(app.bundleID)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if !app.bundleID.isEmpty {
+                    Text(app.bundleID)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else if app.isHistorical {
+                    Text("Historical purchase")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             Spacer(minLength: 8)
 
             switch mode {
             case .ready:
-                Button("Decrypt", action: onDecrypt)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                Menu {
+                    Button {
+                        onDecrypt()
+                    } label: {
+                        Label("Latest Version", systemImage: "arrow.down.circle")
+                    }
+                    Button {
+                        onVersions()
+                    } label: {
+                        Label("Choose Version…", systemImage: "clock.arrow.circlepath")
+                    }
+                } label: {
+                    Text("Decrypt")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             case .setup:
                 Button("Setup", action: onSetup)
                     .buttonStyle(.bordered)

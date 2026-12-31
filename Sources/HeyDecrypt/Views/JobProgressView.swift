@@ -108,6 +108,14 @@ struct JobProgressView: View {
     }
 
     private func activeDetail(_ job: Job) -> String {
+        if job.type == "testflight" {
+            switch job.stage {
+            case "downloading": return "Downloading the TestFlight build."
+            case "decrypting": return "Removing FairPlay and account data."
+            case "saving": return "Repacking the decrypted IPA."
+            default: return "Preparing the TestFlight download."
+            }
+        }
         switch job.stage {
         case "downloading":
             return "Downloading the encrypted IPA from the App Store."
@@ -165,6 +173,7 @@ struct JobProgressView: View {
                 }
                 ShareLink(item: item.url) {
                     Label("Share IPA", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity)
                 }
             }
         } else {

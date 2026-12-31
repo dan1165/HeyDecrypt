@@ -27,15 +27,40 @@ The IPA is **unsigned**. Sign it with Feather, AltStore, SideStore, Sideloadly, 
 **Supported iOS:** 16.0 – 27.3 RC — the version range supported by the hotd0g exploit. Newer iOS versions are not supported.  
 **Tested on:** iPhone Air running iOS 27.2.1.
 
+### Add as a source
+
+[![Add to AltStore](https://img.shields.io/badge/Add_to-AltStore-0A84FF?style=for-the-badge&logo=apple&logoColor=white)](https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdan1165%2FHeyDecrypt%2Fmain%2Faltstore.json&r=altstore)
+[![Add to SideStore](https://img.shields.io/badge/Add_to-SideStore-2F6FED?style=for-the-badge&logo=apple&logoColor=white)](https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdan1165%2FHeyDecrypt%2Fmain%2Faltstore.json&r=sidestore)
+[![Add to Feather](https://img.shields.io/badge/Add_to-Feather-848EF9?style=for-the-badge)](https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdan1165%2FHeyDecrypt%2Fmain%2Fapp-repo.json&r=feather)
+
+**AltStore / SideStore:**
+
+```text
+https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/altstore.json
+```
+
+**Feather:**
+
+```text
+https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/app-repo.json
+```
+
+Open **Sources**, tap **+**, and paste the URL.
+
 ## How to use
 
 1. Sign in to the **App Store** on your iPhone with the Apple ID that owns the apps you want to decrypt.
 2. Open HeyDecrypt and sign in with the **same Apple ID** from Home or the App Store tab.  
    To decrypt an IPA you already have, skip this step and use **Home → Choose IPA from Files**.
-3. Search for an owned app in the **App Store** tab and tap **Decrypt**, or pick an encrypted IPA from Files.
-4. When it finishes, tap **Save to Files** or **Share IPA**. Files are also stored in **Files → On My iPhone → HeyDecrypt → Decrypted**.
+3. Choose an **App Store Region** if needed. With no search, the App Store shows **Top Free**, **Top Paid**, and **Top Grossing** charts. Search by app name, bundle ID, or App Store link and tap **Decrypt** → **Latest Version** or **Choose Version…** for an older version, or pick an encrypted IPA from Files.
+4. For TestFlight builds, open **App Store → TestFlight Apps**, sign in with the Apple ID that has TestFlight access, and tap **Decrypt** on the beta app.
+5. When it finishes, tap **Save to Files** or **Share IPA**. Files are also stored in **Files → On My iPhone → HeyDecrypt → Decrypted**.
 
-The **Purchased** tab lists apps from your account, split into **Paid** and **Free**.
+The **Purchased** tab lists apps from your account, split into **Paid** and **Free**. It also includes historical apps found in your Apple ID purchase history; removed apps can only be downloaded if Apple still serves them.
+
+### Why TestFlight has its own sign-in
+
+Apple handles App Store downloads and TestFlight through separate sign-ins. Signing into the App Store tab does not log you into TestFlight, and signing into TestFlight does not log you into App Store search or downloads. You only need the TestFlight login when using **TestFlight Apps**. That login does not save your password.
 
 ## Updates
 
@@ -65,7 +90,8 @@ Some paid apps that use iCloud/CloudKit crash after re-signing. That is not a de
 
 ## Credits
 
-- **FairPlayCore / iPadn** — on-device FairPlay decryption
+- **FairPlayCore / iPadn** — on-device FairPlay decryption and TestFlight client helpers
+- **AppleAuth** — TestFlight Apple ID sign-in and session support
 - **hotd0g** — App Group staging without entitlements
 - **ipatool** — App Store login, search, license and download
 - **Unicorn TCI** — no-JIT x86 interpreter

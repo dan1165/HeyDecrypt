@@ -30,12 +30,15 @@ struct StoreApp: Codable, Equatable, Identifiable {
     let name: String
     let version: String?
     let price: Double?
+    let currency: String?
+    let iconURL: URL?
 
     var subtitle: String {
         var parts: [String] = []
         if let version, !version.isEmpty { parts.append("v\(version)") }
         if let price, price > 0 {
-            parts.append(String(format: "$%.2f", price))
+            let code = (currency?.isEmpty == false ? currency! : "USD")
+            parts.append("\(code) \(String(format: "%.2f", price))")
         } else {
             parts.append("Free")
         }
@@ -51,16 +54,27 @@ struct PurchasePayment: Codable, Equatable {
     let source: String?
 }
 
+/// One app seen in Apple's Commerce purchase history, priced or not.
+struct CommerceHistoryItem: Codable, Equatable {
+    let id: Int64
+    let name: String?
+    let bundleID: String?
+    let price: Double?
+    let currency: String?
+    let priced: Bool?
+}
+
 struct CommerceHistoryResult: Codable {
     let apps: [PurchasePayment]
+    let items: [CommerceHistoryItem]?
     let invoices: Int?
     let complete: Bool?
     let error: String?
 }
 
 /// An app from the account's App Store purchase history.
-struct OwnedApp: Identifiable, Equatable {
-    enum PriceSource: String {
+struct OwnedApp: Identifiable, Equatable, Codable {
+    enum PriceSource: String, Codable {
         case purchaseHistory
         case storeListing
         case unavailable
@@ -72,7 +86,9 @@ struct OwnedApp: Identifiable, Equatable {
     let version: String?
     let price: Double?
     let currency: String?
+    let iconURL: URL?
     let source: PriceSource
+    let isHistorical: Bool
 
     var isPaid: Bool { (price ?? 0) > 0 }
     var isFree: Bool { price == 0 }
@@ -99,7 +115,15 @@ struct OwnedApp: Identifiable, Equatable {
     }
 
     var asStoreApp: StoreApp {
-        StoreApp(id: id, bundleID: bundleID, name: name, version: version, price: price)
+        StoreApp(
+            id: id,
+            bundleID: bundleID,
+            name: name,
+            version: version,
+            price: price,
+            currency: currency,
+            iconURL: iconURL
+        )
     }
 }
 

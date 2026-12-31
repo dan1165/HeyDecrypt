@@ -3,6 +3,9 @@ import SwiftUI
 struct AppStoreView: View {
     @EnvironmentObject private var model: AppModel
     @State private var query = ""
+    @State private var showRegionPicker = false
+    @State private var versionApp: StoreApp?
+    @State private var lockedPaidApp: StoreApp?
 
     private var jobSheetPresented: Binding<Bool> {
         Binding(
@@ -23,6 +26,10 @@ struct AppStoreView: View {
 
     var body: some View {
         List {
+            searchSection
+            if trimmedQuery.isEmpty {
+                storeOptionsSection
+            }
             if !model.account.signedIn {
                 signInSection
             } else {
@@ -34,23 +41,6 @@ struct AppStoreView: View {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("App Store")
-        .searchable(
-            text: $query,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Search Apps"
-        )
-        .toolbar {
-            if model.account.signedIn {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        model.showAppleIDSheet = true
-                    } label: {
-                        Image(systemName: "person.crop.circle")
-                    }
-                    .accessibilityLabel("Apple ID Account")
-                }
-            }
-        }
         .task(id: query) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
@@ -64,6 +54,64 @@ struct AppStoreView: View {
         .sheet(isPresented: jobSheetPresented) {
             JobProgressView()
                 .environmentObject(model)
+        }
+        .sheet(isPresented: $showRegionPicker) {
+            RegionPickerView()
+                .environmentObject(model)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $versionApp) { app in
+            VersionPickerView(app: app)
+                .environmentObject(model)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .task(id: "\(model.storeRegion)|\(model.chartKind.rawValue)|\(model.account.signedIn)") {
+            await model.loadChart()
+        }
+        .task(id: "\(model.account.signedIn)|\(model.account.email ?? "")") {
+            if model.account.signedIn {
+                await model.loadOwnedApps()
+            }
+        }
+        .alert(
+            "Paid App",
+            isPresented: Binding(
+                get: { lockedPaidApp != nil },
+                set: { if !$0 { lockedPaidApp = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { lockedPaidApp = nil }
+        } message: {
+            Text("You can only decrypt paid apps that you already own or purchased with this Apple ID.")
+        }
+    }
+
+    private var searchSection: some View {
+        Section {
+            SearchField(placeholder: "Search Apps, Bundle ID or URL", text: $query)
+        }
+    }
+
+    private var storeOptionsSection: some View {
+        Section {
+            Button {
+                showRegionPicker = true
+            } label: {
+                HStack(spacing: 12) {
+                    Label("Region", systemImage: "globe")
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Text("\(StoreRegion.flag(model.storeRegion)) \(StoreRegion.name(model.storeRegion))")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            NavigationLink {
+                TestFlightView()
+            } label: {
+                Label("TestFlight Apps", systemImage: "airplane")
+            }
         }
     }
 
@@ -130,13 +178,7 @@ struct AppStoreView: View {
                     .foregroundStyle(.red)
             }
         } else if trimmedQuery.isEmpty {
-            Section {
-                EmptyStateView(
-                    icon: "magnifyingglass",
-                    title: "Search the App Store",
-                    message: "Search by name. Paid apps must already be owned by this Apple ID."
-                )
-            }
+            chartSection
         } else if model.isSearching && model.searchResults.isEmpty {
             Section {
                 HStack {
@@ -151,7 +193,7 @@ struct AppStoreView: View {
                 EmptyStateView(
                     icon: "questionmark.folder",
                     title: "No Results",
-                    message: "No apps matched “\(model.lastSearchTerm)”. Try the full app name."
+                    message: "No apps matched “\(model.lastSearchTerm)” in this region."
                 )
             }
         } else {
@@ -163,6 +205,9 @@ struct AppStoreView: View {
                         onDecrypt: {
                             Task { await model.beginAppStoreJob(app) }
                         },
+                        onVersions: {
+                            versionApp = app
+                        },
                         onSetup: {
                             model.selectedTab = .setup
                         }
@@ -170,6 +215,74 @@ struct AppStoreView: View {
                 }
             } header: {
                 Text(model.isSearching ? "Updating…" : "\(model.searchResults.count) \(model.searchResults.count == 1 ? "App" : "Apps")")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var chartSection: some View {
+        Section {
+            Picker("Chart", selection: $model.chartKind) {
+                ForEach(StoreChartKind.allCases) { kind in
+                    Text(kind.title).tag(kind)
+                }
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text("Top Charts")
+        }
+
+        if model.isLoadingChart && model.chartApps.isEmpty {
+            Section {
+                HStack(spacing: 10) {
+                    Spacer()
+                    ProgressView("Loading Top Charts…")
+                    Spacer()
+                }
+                .padding(.vertical, 24)
+            }
+        } else if let chartError = model.chartError {
+            Section {
+                Label(chartError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                Button {
+                    Task { await model.loadChart(force: true) }
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                }
+            }
+        } else if model.chartApps.isEmpty {
+            Section {
+                EmptyStateView(
+                    icon: "chart.bar",
+                    title: "No Top Charts",
+                    message: "Could not load top charts for this region."
+                )
+            }
+        } else {
+            Section {
+                ForEach(Array(model.chartApps.enumerated()), id: \.element.id) { index, app in
+                    let lockedPaid = model.chartKind == .paid && (app.price ?? 0) > 0 && !model.ownedAppIDs.contains(app.id)
+                    StoreAppRow(
+                        app: app,
+                        rank: index + 1,
+                        lockedPaid: lockedPaid,
+                        onLockedTap: { lockedPaidApp = app },
+                        mode: rowMode,
+                        onDecrypt: {
+                            Task { await model.beginAppStoreJob(app) }
+                        },
+                        onVersions: {
+                            versionApp = app
+                        },
+                        onSetup: {
+                            model.selectedTab = .setup
+                        }
+                    )
+                }
+            } header: {
+                Text("\(model.chartKind.title) · \(StoreRegion.name(model.storeRegion))")
             }
         }
     }
@@ -183,16 +296,23 @@ struct StoreAppRow: View {
     }
 
     let app: StoreApp
+    var rank: Int? = nil
+    var lockedPaid: Bool = false
+    var onLockedTap: (() -> Void)? = nil
     let mode: Mode
     let onDecrypt: () -> Void
+    let onVersions: () -> Void
     let onSetup: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "app.fill")
-                .font(.system(size: 30))
-                .foregroundStyle(.tint)
-                .frame(width: 44, height: 44)
+            if let rank {
+                Text("\(rank)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, alignment: .trailing)
+            }
+            AppIconView(url: app.iconURL, size: 44)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.name)
@@ -200,20 +320,47 @@ struct StoreAppRow: View {
                 Text(app.subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(app.bundleID)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if !app.bundleID.isEmpty {
+                    Text(app.bundleID)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
 
             Spacer(minLength: 8)
 
             switch mode {
             case .ready:
-                Button("Decrypt", action: onDecrypt)
+                if lockedPaid {
+                    Button {
+                        onLockedTap?()
+                    } label: {
+                        Text("Decrypt")
+                    }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .tint(.gray)
+                    .opacity(0.55)
+                } else {
+                    Menu {
+                        Button {
+                            onDecrypt()
+                        } label: {
+                            Label("Latest Version", systemImage: "arrow.down.circle")
+                        }
+                        Button {
+                            onVersions()
+                        } label: {
+                            Label("Choose Version…", systemImage: "clock.arrow.circlepath")
+                        }
+                    } label: {
+                        Text("Decrypt")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
             case .setup:
                 Button("Setup", action: onSetup)
                     .buttonStyle(.bordered)

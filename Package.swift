@@ -12,7 +12,8 @@ let package = Package(
         .library(name: "HeyDecrypt", targets: ["HeyDecrypt"])
     ],
     dependencies: [
-        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.19")
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.19"),
+        .package(path: "Vendor/AppleAuth")
     ],
     targets: [
         .target(
@@ -44,7 +45,8 @@ let package = Package(
                 "CEngine",
                 "CFairPlay",
                 "CHotd0g",
-                .product(name: "ZIPFoundation", package: "ZIPFoundation")
+                .product(name: "ZIPFoundation", package: "ZIPFoundation"),
+                .product(name: "AppleAuth", package: "AppleAuth")
             ],
             path: "Sources/HeyDecrypt",
             linkerSettings: [

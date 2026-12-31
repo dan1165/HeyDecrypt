@@ -12,8 +12,6 @@ struct HomeView: View {
 
     var body: some View {
         List {
-            engineSection
-            appleIDSection
             decryptSection
 
             if let job = model.activeJob, job.isActive {
@@ -28,69 +26,6 @@ struct HomeView: View {
         .sheet(isPresented: jobSheetPresented) {
             JobProgressView()
                 .environmentObject(model)
-        }
-    }
-
-    // MARK: - On-device engine
-
-    @ViewBuilder
-    private var engineSection: some View {
-        Section {
-            LabeledContent("Staging") {
-                if model.isResolvingStaging {
-                    ProgressView()
-                } else {
-                    Text(model.staging?.mode.title ?? "Checking…")
-                }
-            }
-
-            if let staging = model.staging {
-                LabeledContent("Staging Status") {
-                    Text(staging.available ? "Ready" : "Unavailable")
-                        .foregroundStyle(staging.available ? .green : .orange)
-                }
-
-                if !staging.available {
-                    Label(staging.detail, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                } else if staging.mode == .bundle {
-                    Text("Using app bundle fallback. Check Setup for details.")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                }
-            } else if !model.isResolvingStaging {
-                Text("Staging not resolved.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    // MARK: - Apple ID
-
-    @ViewBuilder
-    private var appleIDSection: some View {
-        Section {
-            if model.account.signedIn {
-                LabeledContent("Name", value: model.account.displayName)
-                if let email = model.account.email {
-                    LabeledContent("Apple ID", value: email)
-                }
-                Button("Sign Out", role: .destructive) {
-                    Task { await model.logoutAppleID() }
-                }
-            } else {
-                Button {
-                    model.showAppleIDSheet = true
-                } label: {
-                    Label("Sign In with Apple ID", systemImage: "person.crop.circle.badge.plus")
-                }
-            }
-        } header: {
-            Text("Apple ID")
-        } footer: {
-            Text("Sign in with the Apple ID used in the App Store on this iPhone.")
         }
     }
 
@@ -131,10 +66,8 @@ struct HomeView: View {
                         .foregroundStyle(.orange)
                 }
             }
-        } header: {
-            Text("Decrypt an IPA")
         } footer: {
-            Text("Select encrypted IPA files. FairPlay will be removed. No login needed.")
+            Text("Choose an encrypted IPA, or decrypt from the App Store tab.")
         }
     }
 

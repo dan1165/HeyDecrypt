@@ -1,5 +1,7 @@
 # Build outputs
 /.build/
+/Vendor/AppleAuth/.build/
+/Vendor/AppleAuth/.swiftpm/
 /.bsp/
 /xtool/
 /build/

@@ -53,6 +53,7 @@ final class StoreBridge: @unchecked Sendable {
         let name: String?
         let output: String?
         let apps: [StoreApp]?
+        let externalVersionIdentifiers: [String]?
         let count: Int?
         let totalCount: Int?
         let page: Int?
@@ -262,6 +263,27 @@ final class StoreBridge: @unchecked Sendable {
         return []
     }
 
+    /// Lists the external version identifiers available for an owned app.
+    func versions(appID: Int64, bundleID: String?) async throws -> [String] {
+        var args = ["list-versions", "--platform=iphone"]
+        if appID != 0 {
+            args.append("--app-id=\(appID)")
+        } else if let bundleID, !bundleID.isEmpty {
+            args.append("--bundle-identifier=\(bundleID)")
+        }
+        let result = await run(args)
+        let logs = parseLogs(result.output)
+        if result.code != 0 {
+            throw failure(logs: logs, result: result)
+        }
+        for entry in logs.reversed() {
+            if let ids = entry.externalVersionIdentifiers {
+                return ids
+            }
+        }
+        return []
+    }
+
     /// Reads Apple's Commerce purchase history and extracts what was actually
     /// paid for each app, when Apple exposes the amount in an invoice/item.
     func commercePayments() async throws -> CommerceHistoryResult {
@@ -299,13 +321,16 @@ final class StoreBridge: @unchecked Sendable {
     }
 
     @discardableResult
-    func download(appID: Int64?, bundleID: String?, outputURL: URL) async throws -> URL {
+    func download(appID: Int64?, bundleID: String?, externalVersionID: String? = nil, outputURL: URL) async throws -> URL {
         var args = ["download", "--platform=iphone", "--purchase", "--output=\(outputURL.path)"]
         if let bundleID, !bundleID.isEmpty {
             args.append("--bundle-identifier=\(bundleID)")
         }
         if let appID, appID != 0 {
             args.append("--app-id=\(appID)")
+        }
+        if let externalVersionID, !externalVersionID.isEmpty {
+            args.append("--external-version-id=\(externalVersionID)")
         }
         let result = await run(args)
         let logs = parseLogs(result.output)

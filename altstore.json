@@ -1,0 +1,60 @@
+{
+  "name": "HeyDecrypt",
+  "subtitle": "On-device IPA decryption for iPhone.",
+  "description": "Decrypt iPhone apps you own directly on the phone. No Mac, helper, or TrollStore needed.\n\nHeyDecrypt is in beta. Supported iOS: 16.0–27.3 RC (hotd0g supported range). Tested on iPhone Air running iOS 27.2.1. Paid apps must already be owned by the signed-in Apple ID. Use only with apps you own or are authorized to analyze.",
+  "iconURL": "https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/Resources/AppIcon.png",
+  "website": "https://github.com/dan1165/HeyDecrypt",
+  "tintColor": "#0A84FF",
+  "featuredApps": [
+    "com.dan1165.heydecrypt"
+  ],
+  "apps": [
+    {
+      "name": "HeyDecrypt",
+      "bundleIdentifier": "com.dan1165.heydecrypt",
+      "developerName": "dan1165",
+      "subtitle": "On-device IPA decryptor",
+      "localizedDescription": "Decrypt apps you own on-device: App Store search, purchased and historical apps, paid/free split, TestFlight beta apps, top charts, region switching, older versions, icons and Files export.\n\nHeyDecrypt is in beta and requires iOS 16.0–27.3 RC. Paid apps must already be owned by your Apple ID.",
+      "iconURL": "https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/Resources/AppIcon.png",
+      "tintColor": "#0A84FF",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "1.1.0",
+          "buildVersion": "2",
+          "date": "2026-12-31",
+          "localizedDescription": "Add TestFlight beta app download and decryption, top charts, all-region switching, app icons, bundle ID/URL search, older IPA versions, paid-app ownership lock, launch caching and UI polish.",
+          "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.1.0/HeyDecrypt-1.1.0-unsigned.ipa",
+          "size": 13967200,
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "1.0.0",
+          "buildVersion": "1",
+          "date": "2026-12-30",
+          "localizedDescription": "Initial release: on-device FairPlay IPA decryption, App Store search and download, purchased apps split into paid and free, Files export and in-app updates.",
+          "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.0.0/HeyDecrypt-1.0.0-unsigned.ipa",
+          "size": 12284044,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": [
+    {
+      "title": "HeyDecrypt 1.1.0 beta",
+      "identifier": "heydecrypt-1.1.0-beta",
+      "caption": "TestFlight support, top charts, region switching, older versions and faster launch.",
+      "date": "2026-12-31",
+      "tintColor": "#0A84FF",
+      "imageURL": "https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/Resources/AppIcon.png",
+      "notify": false,
+      "url": "https://github.com/dan1165/HeyDecrypt/releases/tag/v1.1.0",
+      "appID": "com.dan1165.heydecrypt"
+    }
+  ]
+}

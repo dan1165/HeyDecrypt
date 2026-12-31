@@ -31,6 +31,9 @@ struct AppleIDSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if model.account.signedIn {
+                    signedInSections
+                } else {
                 Section {
                     if needsCode {
                         TextField("Verification Code", text: $code)
@@ -118,19 +121,47 @@ struct AppleIDSheet: View {
                         }
                     }
                 }
+                }
 
             }
             .navigationTitle("Apple ID")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(model.account.signedIn ? "Done" : "Cancel") { dismiss() }
                 }
             }
         }
         .interactiveDismissDisabled(isSubmitting)
         .onAppear {
-            focus = needsCode ? .code : .email
+            if !model.account.signedIn {
+                focus = needsCode ? .code : .email
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var signedInSections: some View {
+        Section {
+            if let name = model.account.name, !name.isEmpty {
+                LabeledContent("Name", value: name)
+            }
+            if let email = model.account.email, !email.isEmpty {
+                LabeledContent("Apple ID", value: email)
+            }
+        } header: {
+            Text("Apple ID")
+        }
+
+        Section {
+            Button(role: .destructive) {
+                Task {
+                    await model.logoutAppleID()
+                    dismiss()
+                }
+            } label: {
+                Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+            }
         }
     }
 

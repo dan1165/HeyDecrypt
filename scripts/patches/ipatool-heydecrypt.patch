@@ -139,10 +139,10 @@ index 0000000..0b33824
 +}
 diff --git a/cmd/heydecrypt_history.go b/cmd/heydecrypt_history.go
 new file mode 100644
-index 0000000..446b647
+index 0000000..ca26e29
 --- /dev/null
 +++ b/cmd/heydecrypt_history.go
-@@ -0,0 +1,502 @@
+@@ -0,0 +1,546 @@
 +package cmd
 +
 +import (
@@ -168,17 +168,28 @@ index 0000000..446b647
 +	Source   string  `json:"source"`
 +}
 +
++type commerceHistoryItem struct {
++	ID       int64   `json:"id"`
++	Name     string  `json:"name,omitempty"`
++	BundleID string  `json:"bundleID,omitempty"`
++	Price    float64 `json:"price"`
++	Currency string  `json:"currency,omitempty"`
++	Priced   bool    `json:"priced"`
++}
++
 +type commercePage struct {
 +	Complete bool
 +	Invoices int
 +	Prices   []commercePrice
++	Items    []commerceHistoryItem
 +}
 +
 +type commerceHistoryOutput struct {
-+	Apps     []commercePrice `json:"apps"`
-+	Invoices int             `json:"invoices"`
-+	Complete bool            `json:"complete"`
-+	Error    string          `json:"error,omitempty"`
++	Apps     []commercePrice       `json:"apps"`
++	Items    []commerceHistoryItem `json:"items"`
++	Invoices int                   `json:"invoices"`
++	Complete bool                  `json:"complete"`
++	Error    string                `json:"error,omitempty"`
 +}
 +
 +func newCommerceHistoryCommand() *cobra.Command {
@@ -232,6 +243,7 @@ index 0000000..446b647
 +	}
 +
 +	merged := map[int64]commercePrice{}
++	mergedItems := map[int64]commerceHistoryItem{}
 +	client := &http.Client{
 +		Timeout: 20 * time.Second,
 +		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -269,6 +281,25 @@ index 0000000..446b647
 +					merged[price.ID] = price
 +				}
 +			}
++			for _, item := range parsed.Items {
++				existing, ok := mergedItems[item.ID]
++				if !ok {
++					mergedItems[item.ID] = item
++					continue
++				}
++				if existing.Name == "" && item.Name != "" {
++					existing.Name = item.Name
++				}
++				if existing.BundleID == "" && item.BundleID != "" {
++					existing.BundleID = item.BundleID
++				}
++				if item.Priced && (!existing.Priced || (item.Price > 0 && existing.Price <= 0)) {
++					existing.Price = item.Price
++					existing.Currency = item.Currency
++					existing.Priced = true
++				}
++				mergedItems[item.ID] = existing
++			}
 +			if parsed.Complete {
 +				break
 +			}
@@ -285,7 +316,11 @@ index 0000000..446b647
 +		output.Apps = append(output.Apps, price)
 +	}
 +	sort.Slice(output.Apps, func(i, j int) bool { return output.Apps[i].ID < output.Apps[j].ID })
-+	if len(output.Apps) == 0 && output.Complete {
++	for _, item := range mergedItems {
++		output.Items = append(output.Items, item)
++	}
++	sort.Slice(output.Items, func(i, j int) bool { return output.Items[i].ID < output.Items[j].ID })
++	if len(output.Apps) == 0 && len(output.Items) == 0 && output.Complete {
 +		output.Complete = false
 +	}
 +	return output
@@ -502,6 +537,11 @@ index 0000000..446b647
 +			if err != nil || id <= 0 {
 +				continue
 +			}
++			historyItem := commerceHistoryItem{
++				ID:       id,
++				Name:     firstString(item, "item-name", "itemName", "item-title", "itemTitle", "name"),
++				BundleID: firstString(item, "bundle-id", "bundleId", "bundleID", "bundle-identifier"),
++			}
 +			price, priced := firstMoney(item,
 +				"price", "item-price", "itemPrice", "purchase-price", "purchasePrice",
 +				"price-paid", "pricePaid", "paid-price", "paidPrice", "sale-price", "salePrice",
@@ -528,7 +568,11 @@ index 0000000..446b647
 +			}
 +			if priced {
 +				page.Prices = append(page.Prices, commercePrice{ID: id, Price: price, Currency: currency, Source: source})
++				historyItem.Price = price
++				historyItem.Currency = currency
++				historyItem.Priced = true
 +			}
++			page.Items = append(page.Items, historyItem)
 +		}
 +	}
 +	return page, nil

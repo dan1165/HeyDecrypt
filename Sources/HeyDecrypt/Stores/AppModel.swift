@@ -37,6 +37,7 @@ final class AppModel: ObservableObject {
 
     // On-device engine
     @Published var account: StoreAccount = .signedOut
+    @Published var storeRegion: String
     @Published var staging: StagingInfo?
     @Published var isResolvingStaging = false
     @Published var diagnostics: [String] = []
@@ -56,6 +57,7 @@ final class AppModel: ObservableObject {
 
     // Purchased apps
     @Published var ownedApps: [OwnedApp] = []
+    @Published private(set) var ownedAppIDs: Set<Int64> = []
     @Published var isLoadingOwnedApps = false
     @Published var ownedAppsError: String?
     @Published var ownedAppsLoaded = false
@@ -66,18 +68,74 @@ final class AppModel: ObservableObject {
     @Published var searchError: String?
     @Published var lastSearchTerm = ""
 
+    // Top charts
+    @Published var chartKind: StoreChartKind = .free
+    @Published private(set) var chartApps: [StoreApp] = []
+    @Published private(set) var isLoadingChart = false
+    @Published private(set) var chartError: String?
+
     // Errors
     @Published var errorBanner: String?
 
+    let testFlight = TestFlightManager()
     private let bridge = StoreBridge.shared
     private var searchGeneration = 0
     private var ownedAppsGeneration = 0
     private var didBootstrap = false
     private var cancelFlags: [String: CancelFlag] = [:]
     private var activeTask: Task<Void, Never>?
+    private static let storeRegionKey = "heydecrypt.storeRegion"
+
+    private struct OwnedAppsCacheFile: Codable {
+        let email: String?
+        let updated: Date
+        let apps: [OwnedApp]
+    }
+
+    private struct CommerceCacheFile: Codable {
+        let email: String?
+        let updated: Date
+        let result: CommerceHistoryResult
+    }
+
+    private struct MetadataCacheFile: Codable {
+        let updated: Date
+        let items: [String: PriceLookup.Price]
+    }
+
+    private struct ChartCacheFile: Codable {
+        let updated: Date
+        let apps: [StoreApp]
+    }
+
+    private var memoryCommerce: (email: String, updated: Date, result: CommerceHistoryResult)?
+    private var memoryMetadata: [String: (updated: Date, items: [String: PriceLookup.Price])] = [:]
+    private var memoryCharts: [String: (updated: Date, apps: [StoreApp])] = [:]
+    private var ownedAppsFromCache = false
+    private var currentChartKey = ""
+
+    private static let ownedCacheTTL: TimeInterval = 6 * 3600
+    private static let commerceCacheTTL: TimeInterval = 6 * 3600
+    private static let metadataCacheTTL: TimeInterval = 6 * 3600
+    private static let chartCacheTTL: TimeInterval = 30 * 60
+
+    private var cacheDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("HeyDecryptCache", isDirectory: true)
+    }
+
+    private func ensureCacheDirectory() {
+        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+    }
 
     init() {
+        let savedRegion = UserDefaults.standard.string(forKey: Self.storeRegionKey).flatMap(StoreRegion.normalize)
+        let deviceRegion = Locale.current.region?.identifier.uppercased() ?? "US"
+        storeRegion = savedRegion ?? StoreRegion.normalize(deviceRegion) ?? "US"
         library = LibraryStore.scan()
+        testFlight.logHandler = { [weak self] line in
+            self?.appendDiagnostic("[TestFlight] \(line)")
+        }
     }
 
     // MARK: - Lifecycle
@@ -88,6 +146,18 @@ final class AppModel: ObservableObject {
         refreshLibrary()
         await resolveStaging()
         await refreshAccount()
+        if account.signedIn {
+            loadCachedOwnedApps()
+            Task { [weak self] in
+                await self?.loadOwnedApps(force: true, bypassCache: false)
+            }
+            Task { [weak self] in
+                await self?.loadChart(force: false)
+            }
+        }
+        Task { [weak self] in
+            await self?.testFlight.warmUp()
+        }
     }
 
     func refresh() async {
@@ -137,6 +207,13 @@ final class AppModel: ObservableObject {
                 clearOwnedApps()
                 self.account = account
                 appendDiagnostic("Signed in as \(account.email ?? "Apple ID")")
+                loadCachedOwnedApps()
+                Task { [weak self] in
+                    await self?.loadOwnedApps(force: true, bypassCache: false)
+                }
+                Task { [weak self] in
+                    await self?.loadChart(force: false)
+                }
             } else if result.requiresTwoFactor {
                 appendDiagnostic("Apple ID sign-in requires a 2FA code")
             }
@@ -156,6 +233,9 @@ final class AppModel: ObservableObject {
             account = .signedOut
             clearOwnedApps()
             clearSearch()
+            chartApps = []
+            chartError = nil
+            currentChartKey = ""
             appendDiagnostic("Signed out of the local App Store engine")
         } catch {
             errorBanner = error.heyDisplayMessage
@@ -178,22 +258,206 @@ final class AppModel: ObservableObject {
 
     func clearOwnedApps() {
         ownedApps = []
+        ownedAppIDs = []
         ownedAppsError = nil
         ownedAppsLoaded = false
+        ownedAppsFromCache = false
         isLoadingOwnedApps = false
         ownedAppsGeneration += 1
     }
 
-    /// Loads the signed-in account's App Store purchases, then enriches them
-    /// with current prices so the UI can split free and paid apps.
-    func loadOwnedApps(force: Bool = false) async {
+    // MARK: - Cache helpers
+
+    private func loadCachedOwnedApps() {
+        guard let email = account.email else { return }
+        let file = cacheDirectory.appendingPathComponent("ownedApps.json")
+        guard let data = try? Data(contentsOf: file),
+              let cached = try? JSONDecoder().decode(OwnedAppsCacheFile.self, from: data),
+              cached.email == email else { return }
+        ownedApps = cached.apps
+        ownedAppIDs = Set(cached.apps.map(\.id))
+        ownedAppsLoaded = true
+        ownedAppsFromCache = true
+        appendDiagnostic("Loaded \(cached.apps.count) cached purchased app(s)")
+    }
+
+    private func saveOwnedAppsCache() {
+        guard let email = account.email else { return }
+        ensureCacheDirectory()
+        let file = cacheDirectory.appendingPathComponent("ownedApps.json")
+        let cached = OwnedAppsCacheFile(email: email, updated: Date(), apps: ownedApps)
+        guard let data = try? JSONEncoder().encode(cached) else { return }
+        try? data.write(to: file, options: .atomic)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var url = file
+        try? url.setResourceValues(values)
+    }
+
+    private func loadCommerceHistory(email: String, allowStale: Bool) -> CommerceHistoryResult? {
+        let now = Date()
+        if let memory = memoryCommerce, memory.email == email,
+           allowStale || now.timeIntervalSince(memory.updated) < Self.commerceCacheTTL {
+            return memory.result
+        }
+        let file = cacheDirectory.appendingPathComponent("commerceHistory.json")
+        guard let data = try? Data(contentsOf: file),
+              let cached = try? JSONDecoder().decode(CommerceCacheFile.self, from: data),
+              cached.email == email else { return nil }
+        if !allowStale, now.timeIntervalSince(cached.updated) >= Self.commerceCacheTTL { return nil }
+        memoryCommerce = (email, cached.updated, cached.result)
+        return cached.result
+    }
+
+    private func saveCommerceHistory(_ result: CommerceHistoryResult, email: String) {
+        let updated = Date()
+        memoryCommerce = (email, updated, result)
+        ensureCacheDirectory()
+        let file = cacheDirectory.appendingPathComponent("commerceHistory.json")
+        let cached = CommerceCacheFile(email: email, updated: updated, result: result)
+        guard let data = try? JSONEncoder().encode(cached) else { return }
+        try? data.write(to: file, options: .atomic)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var url = file
+        try? url.setResourceValues(values)
+    }
+
+    private func cachedMetadataLookup(ids: [Int64], country: String, bypassCache: Bool) async -> [Int64: PriceLookup.Price] {
+        guard !ids.isEmpty else { return [:] }
+        let country = country.lowercased()
+        let now = Date()
+        var entry = memoryMetadata[country]
+        if entry == nil {
+            let file = cacheDirectory.appendingPathComponent("metadata-\(country).json")
+            if let data = try? Data(contentsOf: file),
+               let cached = try? JSONDecoder().decode(MetadataCacheFile.self, from: data) {
+                entry = (cached.updated, cached.items)
+                memoryMetadata[country] = entry
+            }
+        }
+        let cached = entry
+        let fresh = cached.map { now.timeIntervalSince($0.updated) < Self.metadataCacheTTL } ?? false
+        var result: [Int64: PriceLookup.Price] = [:]
+        var fetchIDs: [Int64] = []
+        for id in ids {
+            if !bypassCache, fresh, let item = cached?.items[String(id)] {
+                result[id] = item
+            } else {
+                fetchIDs.append(id)
+            }
+        }
+        guard !fetchIDs.isEmpty else { return result }
+
+        let fetched = await PriceLookup.lookup(ids: fetchIDs, country: country)
+        var merged = cached?.items ?? [:]
+        for (id, price) in fetched {
+            merged[String(id)] = price
+            result[id] = price
+        }
+        if !bypassCache, let stale = cached?.items {
+            for id in fetchIDs where result[id] == nil {
+                if let item = stale[String(id)] { result[id] = item }
+            }
+        }
+        if !fetched.isEmpty {
+            let updated = Date()
+            memoryMetadata[country] = (updated, merged)
+            ensureCacheDirectory()
+            let file = cacheDirectory.appendingPathComponent("metadata-\(country).json")
+            if let data = try? JSONEncoder().encode(MetadataCacheFile(updated: updated, items: merged)) {
+                try? data.write(to: file, options: .atomic)
+            }
+        }
+        return result
+    }
+
+    private func loadChartCache(region: String, kind: StoreChartKind, allowStale: Bool) -> (apps: [StoreApp], fresh: Bool)? {
+        let key = "\(region.lowercased())|\(kind.rawValue)"
+        let now = Date()
+        if let memory = memoryCharts[key] {
+            let fresh = now.timeIntervalSince(memory.updated) < Self.chartCacheTTL
+            if fresh || allowStale { return (memory.apps, fresh) }
+            return nil
+        }
+        let file = cacheDirectory.appendingPathComponent("chart-\(region.lowercased())-\(kind.rawValue).json")
+        guard let data = try? Data(contentsOf: file),
+              let cached = try? JSONDecoder().decode(ChartCacheFile.self, from: data),
+              !cached.apps.isEmpty else { return nil }
+        memoryCharts[key] = (cached.updated, cached.apps)
+        let fresh = now.timeIntervalSince(cached.updated) < Self.chartCacheTTL
+        return (fresh || allowStale) ? (cached.apps, fresh) : nil
+    }
+
+    private func saveChartCache(_ apps: [StoreApp], region: String, kind: StoreChartKind) {
+        guard !apps.isEmpty else { return }
+        let key = "\(region.lowercased())|\(kind.rawValue)"
+        let updated = Date()
+        memoryCharts[key] = (updated, apps)
+        ensureCacheDirectory()
+        let file = cacheDirectory.appendingPathComponent("chart-\(region.lowercased())-\(kind.rawValue).json")
+        if let data = try? JSONEncoder().encode(ChartCacheFile(updated: updated, apps: apps)) {
+            try? data.write(to: file, options: .atomic)
+        }
+    }
+
+    // MARK: - Top charts
+
+    func loadChart(force: Bool = false) async {
+        guard account.signedIn else {
+            chartApps = []
+            chartError = nil
+            isLoadingChart = false
+            currentChartKey = ""
+            return
+        }
+        let region = storeRegion.lowercased()
+        let kind = chartKind
+        let key = "\(region)|\(kind.rawValue)"
+        if currentChartKey != key {
+            currentChartKey = key
+            chartApps = []
+            chartError = nil
+        }
+        if !force, let cached = loadChartCache(region: region, kind: kind, allowStale: true) {
+            chartApps = cached.apps
+            chartError = nil
+            if cached.fresh {
+                isLoadingChart = false
+                return
+            }
+        }
+        isLoadingChart = true
+        chartError = nil
+        do {
+            let apps = try await StoreChartService.fetch(kind, country: region)
+            guard key == "\(storeRegion.lowercased())|\(chartKind.rawValue)" else { return }
+            chartApps = apps
+            saveChartCache(apps, region: region, kind: kind)
+        } catch {
+            guard key == "\(storeRegion.lowercased())|\(chartKind.rawValue)" else { return }
+            if chartApps.isEmpty {
+                chartError = error.localizedDescription
+            }
+        }
+        if key == "\(storeRegion.lowercased())|\(chartKind.rawValue)" {
+            isLoadingChart = false
+        }
+    }
+
+    /// Loads the signed-in account's App Store purchases, merges historical apps
+    /// from Commerce purchase history, and enriches them with current metadata,
+    /// icons and prices for the paid/free split.
+    func loadOwnedApps(force: Bool = false, bypassCache: Bool = false) async {
         guard account.signedIn else {
             clearOwnedApps()
             return
         }
         if isLoadingOwnedApps { return }
-        if ownedAppsLoaded && !force { return }
+        if ownedAppsLoaded && !force && !ownedAppsFromCache { return }
+        if ownedAppsLoaded && ownedAppsFromCache && !force { return }
 
+        ownedAppsFromCache = false
         ownedAppsGeneration += 1
         let generation = ownedAppsGeneration
         isLoadingOwnedApps = true
@@ -207,66 +471,133 @@ final class AppModel: ObservableObject {
         do {
             let apps = try await bridge.ownedApps()
             guard generation == ownedAppsGeneration else { return }
+            ownedAppIDs = Set(apps.map(\.id))
 
-            // First try Apple's actual purchase history amounts (what was really
-            // paid). If Apple's response does not expose an amount for an app,
-            // fall back to the current App Store listing price for that app.
+            let email = account.email ?? ""
+            let history: CommerceHistoryResult?
+            if !bypassCache, let cached = loadCommerceHistory(email: email, allowStale: false) {
+                history = cached
+                appendDiagnostic("Using cached purchase history (\(cached.items?.count ?? 0) app(s))")
+            } else {
+                do {
+                    let fresh = try await bridge.commercePayments()
+                    history = fresh
+                    saveCommerceHistory(fresh, email: email)
+                } catch {
+                    if let stale = loadCommerceHistory(email: email, allowStale: true) {
+                        history = stale
+                        appendDiagnostic("Purchase history refresh failed, using cached copy")
+                    } else {
+                        history = nil
+                        appendDiagnostic("Purchase history lookup unavailable: \(error.heyDisplayMessage)")
+                    }
+                }
+            }
+            guard generation == ownedAppsGeneration else { return }
+
             var payments: [Int64: PurchasePayment] = [:]
-            do {
-                let history = try await bridge.commercePayments()
+            var historyItems: [CommerceHistoryItem] = []
+            if let history {
                 for payment in history.apps {
                     payments[payment.id] = payment
                 }
-                appendDiagnostic("Purchase history prices: \(payments.count) app(s) from \(history.invoices ?? 0) invoice(s)")
-            } catch {
-                appendDiagnostic("Purchase history price lookup unavailable: \(error.heyDisplayMessage)")
+                historyItems = history.items ?? []
+                appendDiagnostic("Purchase history: \(historyItems.count) app(s), \(payments.count) priced, from \(history.invoices ?? 0) invoice(s)")
             }
-            guard generation == ownedAppsGeneration else { return }
 
-            let region = Locale.current.region?.identifier.lowercased() ?? "us"
-            let needListingPrice = apps.map(\.id).filter { payments[$0] == nil }
-            var prices = await PriceLookup.lookup(ids: needListingPrice, country: region)
-            let missing = needListingPrice.filter { prices[$0] == nil }
+            var combined = apps
+            var seenIDs = Set(apps.map(\.id))
+            var historicalIDs = Set<Int64>()
+            for item in historyItems where item.id > 0 && !seenIDs.contains(item.id) {
+                seenIDs.insert(item.id)
+                historicalIDs.insert(item.id)
+                let rawName = item.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let name = rawName.isEmpty ? "App \(item.id)" : rawName
+                let bundleID = item.bundleID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                combined.append(StoreApp(
+                    id: item.id,
+                    bundleID: bundleID,
+                    name: name,
+                    version: nil,
+                    price: nil,
+                    currency: item.currency,
+                    iconURL: nil
+                ))
+            }
+            ownedAppIDs.formUnion(historicalIDs)
+
+            let region = storeRegion.lowercased()
+            let allIDs = combined.map(\.id)
+            var details = await cachedMetadataLookup(ids: allIDs, country: region, bypassCache: bypassCache)
+            let missing = allIDs.filter { details[$0] == nil }
             if !missing.isEmpty, region != "us" {
-                let fallback = await PriceLookup.lookup(ids: missing, country: "us")
-                prices.merge(fallback) { current, _ in current }
+                let fallback = await cachedMetadataLookup(ids: missing, country: "us", bypassCache: bypassCache)
+                details.merge(fallback) { current, _ in current }
             }
             guard generation == ownedAppsGeneration else { return }
 
-            ownedApps = apps.map { app in
+            ownedApps = combined.map { app in
+                let lookup = details[app.id]
+                let bundleID = app.bundleID.isEmpty ? (lookup?.bundleID ?? "") : app.bundleID
+                let name = app.name.isEmpty ? (lookup?.name ?? "App \(app.id)") : app.name
+                let version = (app.version?.isEmpty == false ? app.version : lookup?.version)
+                let iconURL = lookup?.iconURL ?? app.iconURL
+                let isHistorical = historicalIDs.contains(app.id)
+
                 if let payment = payments[app.id] {
                     return OwnedApp(
                         id: app.id,
-                        bundleID: app.bundleID,
-                        name: app.name,
-                        version: app.version,
+                        bundleID: bundleID,
+                        name: name,
+                        version: version,
                         price: payment.price,
                         currency: payment.currency,
-                        source: .purchaseHistory
+                        iconURL: iconURL,
+                        source: .purchaseHistory,
+                        isHistorical: isHistorical
                     )
                 }
-                let lookup = prices[app.id]
                 let fallbackPaidPrice = (app.price ?? 0) > 0 ? app.price : nil
                 let resolvedPrice = lookup?.amount ?? fallbackPaidPrice
+                let currency = resolvedPrice == nil ? nil : (lookup?.currency ?? app.currency)
                 return OwnedApp(
                     id: app.id,
-                    bundleID: app.bundleID,
-                    name: app.name,
-                    version: app.version,
+                    bundleID: bundleID,
+                    name: name,
+                    version: version,
                     price: resolvedPrice,
-                    currency: lookup?.currency,
-                    source: resolvedPrice == nil ? .unavailable : .storeListing
+                    currency: currency,
+                    iconURL: iconURL,
+                    source: resolvedPrice == nil ? .unavailable : .storeListing,
+                    isHistorical: isHistorical
                 )
             }
             ownedAppsLoaded = true
+            saveOwnedAppsCache()
             let actualCount = ownedApps.filter { $0.source == .purchaseHistory }.count
-            appendDiagnostic("Loaded \(ownedApps.count) purchased app(s): \(freeOwnedApps.count) free, \(paidOwnedApps.count) paid, \(unknownPriceOwnedApps.count) unknown price; \(actualCount) from actual purchase history")
+            appendDiagnostic("Loaded \(ownedApps.count) purchased app(s): \(freeOwnedApps.count) free, \(paidOwnedApps.count) paid, \(unknownPriceOwnedApps.count) unknown price; \(historicalIDs.count) historical; \(actualCount) from actual purchase history")
         } catch {
             guard generation == ownedAppsGeneration else { return }
             ownedAppsError = error.heyDisplayMessage
             appendDiagnostic("Purchased apps load failed: \(error.heyDisplayMessage)")
             if let api = error as? APIErrorEnvelope, let raw = api.raw {
                 appendDiagnostic("Engine detail: \(raw)")
+            }
+        }
+    }
+
+    func setStoreRegion(_ raw: String) {
+        guard let normalized = StoreRegion.normalize(raw), normalized != storeRegion else { return }
+        storeRegion = normalized
+        UserDefaults.standard.set(normalized, forKey: Self.storeRegionKey)
+        appendDiagnostic("App Store region set to \(normalized)")
+        guard account.signedIn else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.loadOwnedApps(force: true, bypassCache: false)
+            await self.loadChart(force: false)
+            if !self.lastSearchTerm.isEmpty {
+                await self.search(self.lastSearchTerm)
             }
         }
     }
@@ -293,18 +624,19 @@ final class AppModel: ObservableObject {
         isSearching = true
         searchError = nil
         do {
-            let apps = try await bridge.search(term: query)
+            let apps = try await StoreSearch.search(query, country: storeRegion)
             guard generation == searchGeneration else { return }
             searchResults = apps
             lastSearchTerm = query
             isSearching = false
+            appendDiagnostic("Search \"\(query)\" in \(storeRegion): \(apps.count) result(s)")
         } catch {
             guard generation == searchGeneration else { return }
             searchResults = []
             lastSearchTerm = query
             searchError = error.heyDisplayMessage
             isSearching = false
-            if let api = error as? APIErrorEnvelope, let raw = api.raw { appendDiagnostic("Search: \(raw)") }
+            appendDiagnostic("Search failed: \(error.localizedDescription)")
         }
     }
 
@@ -332,7 +664,100 @@ final class AppModel: ObservableObject {
         account.signedIn && stagingAvailable && !isProcessingJob
     }
 
-    func beginAppStoreJob(_ app: StoreApp) async {
+    func beginTestFlightJob(_ app: TFBetaApp) {
+        guard !isProcessingJob else {
+            errorBanner = "Wait for the current job to finish."
+            return
+        }
+        guard testFlight.isLoggedIn else {
+            errorBanner = "Sign in to TestFlight first."
+            return
+        }
+        guard let root = staging?.rootURL, staging?.available == true else {
+            errorBanner = "No FairPlay staging path is available. Open Setup and check the diagnostics."
+            selectedTab = .setup
+            return
+        }
+        errorBanner = nil
+        let version = app.latestVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = version.isEmpty ? app.name : "\(app.name) \(version)"
+        let job = Job.queued(
+            type: "testflight",
+            title: title,
+            bundleID: app.bundleID.isEmpty ? nil : app.bundleID,
+            appID: Int64(app.id)
+        )
+        let flag = CancelFlag()
+        cancelFlags[job.id] = flag
+        completedByJobID.removeValue(forKey: job.id)
+        upsert(job)
+        activeJobID = job.id
+        isProcessingJob = true
+        appendDiagnostic("TestFlight job \(job.id) started: \(title) [\(app.id)]")
+        activeTask = Task { [weak self] in
+            await self?.runTestFlightJob(jobID: job.id, app: app, title: title, stagingRoot: root, flag: flag)
+        }
+    }
+
+    private func runTestFlightJob(jobID: String, app: TFBetaApp, title: String, stagingRoot: URL, flag: CancelFlag) async {
+        let manager = FileManager.default
+        let work = stagingRoot.appendingPathComponent("HeyDecrypt-dl-\(jobID)", isDirectory: true)
+        var downloaded: TestFlightDownloadResult?
+        defer {
+            if let downloaded {
+                testFlight.cleanupDownload(downloaded)
+            }
+            try? manager.removeItem(at: work)
+            finishJobBookkeeping(jobID)
+        }
+        do {
+            try manager.createDirectory(at: work, withIntermediateDirectories: true)
+            update(jobID) { job in
+                job.status = "running"
+                job.stage = "downloading"
+                job.progress = 0.05
+                job.message = "Starting TestFlight download…"
+            }
+            let result = try await testFlight.download(
+                app: app,
+                isCancelled: { flag.isCancelled },
+                progress: { [weak self] fraction, message in
+                    guard let self, !flag.isCancelled else { return }
+                    self.update(jobID) { job in
+                        guard job.status == "running" else { return }
+                        job.progress = min(0.32, max(job.progress, 0.05 + 0.27 * min(1, max(0, fraction))))
+                        job.message = message
+                    }
+                }
+            )
+            downloaded = result
+            if flag.isCancelled { throw CancellationError() }
+            appendDiagnostic("Downloaded encrypted TestFlight IPA (\(fileSize(result.outputURL).byteCountText))")
+            update(jobID) { job in
+                job.stage = "decrypting"
+                job.progress = 0.35
+                job.message = "Unpacking and starting FairPlay…"
+            }
+            let outcome = try await decryptInBackground(
+                ipaURL: result.outputURL,
+                stagingRoot: stagingRoot,
+                title: title,
+                jobID: jobID,
+                flag: flag
+            )
+            guard !flag.isCancelled else { throw CancellationError() }
+            try finishJob(jobID: jobID, outcome: outcome, title: title)
+        } catch {
+            failJob(jobID: jobID, error: error, cancelled: flag.isCancelled)
+        }
+    }
+
+    func loadVersions(for app: StoreApp) async throws -> [StoreVersion] {
+        let ids = try await bridge.versions(appID: app.id, bundleID: app.bundleID)
+        return await StoreVersionService.versions(for: app, externalIDs: ids, country: storeRegion)
+    }
+
+    func beginAppStoreJob(_ app: StoreApp, externalVersionID: String? = nil, versionLabel: String? = nil) async {
         guard !isProcessingJob else {
             errorBanner = "Wait for the current job to finish."
             return
@@ -348,7 +773,8 @@ final class AppModel: ObservableObject {
             return
         }
         errorBanner = nil
-        let title = app.version.map { $0.isEmpty ? app.name : "\(app.name) \($0)" } ?? app.name
+        let label = (versionLabel?.isEmpty == false ? versionLabel : app.version) ?? ""
+        let title = label.isEmpty ? app.name : "\(app.name) \(label)"
         let job = Job.queued(type: "appstore", title: title, bundleID: app.bundleID, appID: app.id)
         let flag = CancelFlag()
         cancelFlags[job.id] = flag
@@ -356,13 +782,13 @@ final class AppModel: ObservableObject {
         upsert(job)
         activeJobID = job.id
         isProcessingJob = true
-        appendDiagnostic("Job \(job.id) started: \(title) [\(app.bundleID)]")
+        appendDiagnostic("Job \(job.id) started: \(title) [\(app.id)]\(externalVersionID.map { " version \($0)" } ?? "")")
         activeTask = Task { [weak self] in
-            await self?.runAppStoreJob(jobID: job.id, app: app, title: title, stagingRoot: root, flag: flag)
+            await self?.runAppStoreJob(jobID: job.id, app: app, externalVersionID: externalVersionID, title: title, stagingRoot: root, flag: flag)
         }
     }
 
-    private func runAppStoreJob(jobID: String, app: StoreApp, title: String, stagingRoot: URL, flag: CancelFlag) async {
+    private func runAppStoreJob(jobID: String, app: StoreApp, externalVersionID: String?, title: String, stagingRoot: URL, flag: CancelFlag) async {
         let manager = FileManager.default
         let work = stagingRoot.appendingPathComponent("HeyDecrypt-dl-\(jobID)", isDirectory: true)
         defer {
@@ -378,7 +804,12 @@ final class AppModel: ObservableObject {
                 job.message = "Starting the local App Store engine…"
             }
             let output = work.appendingPathComponent("encrypted.ipa")
-            let downloaded = try await bridge.download(appID: app.id, bundleID: app.bundleID, outputURL: output)
+            let downloaded = try await bridge.download(
+                appID: app.id,
+                bundleID: app.bundleID,
+                externalVersionID: externalVersionID,
+                outputURL: output
+            )
             if flag.isCancelled { throw CancellationError() }
             appendDiagnostic("Downloaded encrypted IPA (\(fileSize(downloaded).byteCountText))")
             update(jobID) { job in

@@ -55,6 +55,10 @@ No data leaves the phone except the store requests Apple already requires. There
 | FairPlayCore C core | `Sources/CFairPlay` (from iPadn, GPL-2.0-or-later) |
 | hotd0g shim | `Sources/CHotd0g` (GPL-3.0) |
 | Go engine archive + Unicorn TCI archive | `Vendor/libheydecrypt_engine.a`, `Vendor/libunicorn.a` |
+| TestFlight sign-in, catalog and download | `Sources/HeyDecrypt/TestFlight`, `Vendor/AppleAuth` (AppleAuth + TestFlightKit) |
+| App Store search, charts, regions, icons and metadata | `Sources/HeyDecrypt/Services/StoreSearch.swift`, `StoreChart.swift`, `StoreRegion.swift`, `PriceLookup.swift` |
+| Older App Store versions | `StoreVersions.swift`, `VersionPickerView.swift`, ipatool `list-versions` + `--external-version-id` |
+| Historical/removed purchase history | `Sources/HeyDecrypt/Stores/AppModel.swift`, `scripts/patches/ipatool-heydecrypt.patch` (`__commerce_history`) |
 | IPA unpack/repack | ZIPFoundation 0.9.19 via SwiftPM (MIT) |
 | CloudKit sideload workaround | `Tweaks/NoCloudKit/` (`NoCloudKit.dylib` + source) |
 | Reproducible engine build | `scripts/build-ios-engine.sh`, `scripts/patches/ipatool-heydecrypt.patch` |
@@ -69,6 +73,7 @@ No data leaves the phone except the store requests Apple already requires. There
 - **Beta software.** HeyDecrypt is still in beta and receives frequent updates; features and behavior may change between releases. The unsigned IPA builds and links with xtool (about 12 MB compressed release build, arm64, iOS 16 deployment target), including the Go engine, Unicorn TCI, FairPlayCore, and hotd0g. It has been tested on **iPhone Air running iOS 27.2.1**; Setup → Diagnostics is the first place to check if something fails.
 - **Apple-side changes can break the store engine.** ipatool and its Apple runtime are pinned; if Apple changes the protocol or a future iOS blocks the emulator, the Setup diagnostics will show the failure and the engine can be rebuilt from the pinned patch/script.
 - **Paid apps** must be owned by the signed-in Apple ID. Unpurchased paid apps return a license error. Paid apps decrypt the same way as free apps; a paid app that crashes after re-signing with CloudKit/entitlement errors needs the `NoCloudKit.dylib` workaround, not a different decryption.
+- **TestFlight** requires an Apple ID that has TestFlight access to the beta app, with the same Apple ID signed into the system App Store on the iPhone for FairPlay. TestFlight downloads use the same decryptor and staging path as App Store downloads.
 - **Some IPAs may fail** if they lack usable SINF licenses, contain unsupported 32-bit-only slices, use symlinks in ways the preflight rejects, or if a component refuses FairPlay. Failures save nothing to Files.
 - **This is a sideload-only app.** It uses private store APIs, a GPL no-JIT emulator, and optionally a sandbox escape; it is not App Store material. Use it only on devices and accounts you own and only with apps you are authorized to analyze. Laws differ by jurisdiction.
 
@@ -77,6 +82,7 @@ No data leaves the phone except the store requests Apple already requires. There
 - **No network service, no helper, no developer backend.** All processing is in one app sandbox; only Apple's own store/CDN endpoints are contacted.
 - **Credentials stay local.** The Apple ID password and 2FA code are passed to the embedded Go engine in process memory and then to Apple. They are not logged; diagnostics strip engine output to fixed error lines. The App Store session is stored in an encrypted file inside the app container (ipatool file keyring; the passphrase is compiled in as obfuscation, so this is sandbox-level rather than hardware-vault protection). Keychain was avoided on purpose so free-signed builds do not depend on keychain-access-group entitlements.
 - **Diagnostics never include passwords, cookies or tokens.** They contain staging paths, hotd0g grant results, Mach-O names, FairPlay attempt lines, and error codes.
+- **TestFlight sessions.** TestFlight sign-in keeps the Apple ID password in memory only; it is not written to the TestFlight session file. The session file contains TestFlight tokens/cookies, is protected with iOS file protection, and is excluded from backups. AppleAuth's own device state lives under Application Support.
 - **Output is stripped.** Every `SC_Info` directory (SINF licenses + manifest) and `iTunesMetadata.plist` is removed before repacking. Verify with `unzip -l` after decrypting.
 - **Files exposure.** Decrypted IPAs are stored unencrypted in the app's Documents directory, visible to the Files app. Delete them when done.
 - **Privilege boundary.** FairPlayCore uses a kernel interface (`mremap_encrypted`) and `fairplayd`; no kernel exploit or jailbreak is involved. hotd0g is a sandbox escape (userland), used only to obtain write access to the staging path.
@@ -85,7 +91,8 @@ No data leaves the phone except the store requests Apple already requires. There
 
 What was executed in the workspace that produced this project:
 
-- `./scripts/build_ipa.sh` succeeds on Linux (xtool 1.24.0, Swift 6.4.2, iPhoneOS 27.2 SDK, arm64 release build) and produces an unsigned IPA of about 12 MB compressed; `python3 scripts/verify_ipa.py` passes.
+- `./scripts/build_ipa.sh` succeeds on Linux (xtool 1.24.0, Swift 6.4.2, iPhoneOS 27.2 SDK, arm64 release build) and produces an unsigned IPA of about 14 MB compressed; `python3 scripts/verify_ipa.py` passes, including the AppleAuth/TestFlight framework link.
+- TestFlight support builds, links, signs in, lists beta apps, downloads and decrypts on **iPhone Air running iOS 27.2.1**.
 - The final Mach-O exports `_HeyDecryptRun` and all `_uc_*` symbols needed by purego (`llvm-nm -gU` / export trie checked).
 - Go bridge (`cmd.BridgeRun`) was compiled and run on Linux against a temporary HOME: output capture and typed JSON error logging work.
 - The same ipatool v2.7.0 engine was linked against the Unicorn TCI x86 interpreter on Linux and driven through a bogus-account login: Apple's store client initialized under the interpreter and reached the **2FA challenge** without crashing, confirming the no-JIT store runtime is compatible. (A full account sign-in, search/download, and FairPlay still need a real device.)

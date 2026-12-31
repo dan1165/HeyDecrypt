@@ -18,6 +18,13 @@ HeyDecrypt is licensed **GPL-3.0-or-later** (`LICENSE`). It builds on the follow
 - Purpose: the `hd_photos_grant()` path-traversal escape (siriactionsd bookmark resolution + PhotosFileProvider) obtains a sandbox extension for the shared App Group directory so FairPlay can stage there even when the app was signed without an App Group entitlement.
 - License: GPL-3.0 (`ThirdParty/hotd0g/LICENSE`).
 
+## AppleAuth / TestFlightKit
+
+- Upstream / vendored package: `Vendor/AppleAuth` — MIT License, Copyright (c) 2026 yummy1gay.
+- Used files: `Vendor/AppleAuth/Sources/AppleAuth/*`, `Vendor/AppleAuth/Artifacts/apple_auth.xcframework`, and the TestFlight client helpers under `Sources/HeyDecrypt/TestFlight/TFKit/` adapted from iPadn's TestFlightKit.
+- Purpose: TestFlight Apple ID sign-in (GrandSlam / PET / Store session), TestFlight catalog and build download, transport unwrap and SINF splicing.
+- Additional bundled components and license texts are in `Vendor/AppleAuth/THIRD_PARTY_NOTICES.md` and `Vendor/AppleAuth/Licenses/` (Mbed TLS, libcurl, libplist, nlohmann/json, libzip, zlib, LZFSE). The AppleAuth XCFramework is MIT-licensed; see `Vendor/AppleAuth/LICENSE`.
+
 ## Unicorn Engine (TCI fork)
 
 - Upstream: https://github.com/Naville/unicorn at `53471ef9cf480fab094bf13db3e5d2f9e2c30dc5`, a no-JIT TCI interpreter fork of Unicorn Engine.

@@ -7,12 +7,14 @@ This guide explains how to build the unsigned HeyDecrypt IPA, how the project is
 ```text
 Sources/
   HeyDecrypt/              SwiftUI app, views, stores, services and update checker
+  HeyDecrypt/TestFlight/   TestFlight manager, view, and TestFlightKit helpers
   CEngine/                 C header shim for the Go c-archive
   CFairPlay/               FairPlayCore C + module map
   CHotd0g/                 hotd0g ObjC shim
 Vendor/
   libheydecrypt_engine.a   Go c-archive: ipatool + HeyDecrypt bridge (iPhoneOS arm64)
   libunicorn.a             Unicorn TCI x86 interpreter (iPhoneOS arm64)
+  AppleAuth/               AppleAuth package + iOS xcframework (TestFlight sign-in/session)
 Tweaks/
   NoCloudKit/              NoCloudKit.dylib + source for CloudKit-backed sideloaded apps
 scripts/
@@ -26,6 +28,8 @@ scripts/
   release.yml              tag-driven build, CHANGELOG.md generation and GitHub release
 ThirdParty/                license texts + provenance
 Resources/AppIcon.png      app icon (1024x1024 PNG)
+altstore.json              AltStore / SideStore source
+app-repo.json              Feather source
 Info.plist                 bundle version/build, Files sharing, orientation
 xtool.yml                  xtool SwiftPM project configuration
 Makefile                   convenience targets
@@ -111,6 +115,8 @@ Runs when a tag matching `v*` is pushed:
 
 Generated changelogs and GitHub releases include the beta notice, the supported iOS range (`16.0 – 27.3 RC`), and the tested device (`iPhone Air, iOS 27.2.1`). Release titles use the `(Beta)` suffix.
 
+After a release, update `altstore.json` and `app-repo.json` with the new version, build number, release date, download URL and exact IPA size so AltStore, SideStore and Feather users receive the new version.
+
 To cut a release:
 
 ```bash
@@ -157,6 +163,7 @@ Sources/
 Vendor/
   libheydecrypt_engine.a   Go c-archive: ipatool + HeyDecrypt bridge (iPhoneOS arm64)
   libunicorn.a             Unicorn TCI x86 interpreter (iPhoneOS arm64)
+  AppleAuth/               AppleAuth package + iOS xcframework (TestFlight support)
 Tweaks/
   NoCloudKit/              NoCloudKit.dylib + source
 scripts/

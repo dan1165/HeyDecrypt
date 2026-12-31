@@ -11,6 +11,7 @@ struct SetupView: View {
             stagingSection
             accountSection
             updatesSection
+            aboutSection
             maintenanceSection
             creditsSection
         }
@@ -120,11 +121,6 @@ struct SetupView: View {
 
     private var updatesSection: some View {
         Section {
-            LabeledContent("Installed Version") {
-                Text("\(appUpdate.currentVersion) (\(appUpdate.currentBuild))")
-                    .monospacedDigit()
-            }
-
             Button {
                 Task { await appUpdate.check() }
             } label: {
@@ -163,7 +159,7 @@ struct SetupView: View {
         } header: {
             Text("App Update")
         } footer: {
-            Text("Beta · Tested on iPhone Air, iOS 27.2.1. Checks GitHub for updates at launch.")
+            Text("Checks GitHub for updates at launch.")
         }
     }
 
@@ -182,6 +178,37 @@ struct SetupView: View {
         case .updateAvailable: return .accentColor
         case .failed: return .red
         case .checking, .idle: return .secondary
+        }
+    }
+
+    // MARK: - About
+
+    private static let repositoryURL = URL(string: "https://github.com/dan1165/HeyDecrypt")!
+    private static let licenseURL = URL(string: "https://github.com/dan1165/HeyDecrypt/blob/main/LICENSE")!
+    private static let noticesURL = URL(string: "https://github.com/dan1165/HeyDecrypt/blob/main/THIRD_PARTY_NOTICES.md")!
+
+    private var aboutSection: some View {
+        Section {
+            LabeledContent("Version") {
+                Text("\(appUpdate.currentVersion) (\(appUpdate.currentBuild))")
+                    .monospacedDigit()
+            }
+            LabeledContent("Bundle ID") {
+                Text(Bundle.main.bundleIdentifier ?? "com.dan1165.heydecrypt")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            Link(destination: Self.repositoryURL) {
+                Label("GitHub Repository", systemImage: "link")
+            }
+            Link(destination: Self.licenseURL) {
+                Label("License (GPL-3.0-or-later)", systemImage: "doc.text")
+            }
+            Link(destination: Self.noticesURL) {
+                Label("Third-Party Notices", systemImage: "doc.text.magnifyingglass")
+            }
+        } header: {
+            Text("About")
         }
     }
 
@@ -210,7 +237,7 @@ struct SetupView: View {
 
     private var creditsSection: some View {
         Section("Credits") {
-            Text("FairPlayCore: iPadn (GPL-2.0-or-later). ipatool (MIT). Unicorn TCI (GPL-2.0). hotd0g (GPL-3.0). ZIPFoundation (MIT).")
+            Text("iPadn / FairPlayCore & TestFlight helpers (GPL-2.0-or-later). AppleAuth (MIT). hotd0g (GPL-3.0). ipatool (MIT). Unicorn TCI (GPL-2.0). ZIPFoundation (MIT). TrollDecrypt (inspiration).")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
