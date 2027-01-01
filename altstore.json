@@ -25,7 +25,7 @@
           "date": "2027-01-01",
           "localizedDescription": "Live download size, speed and ETA, app sizes in lists, fixed version picker labels, TestFlight unavailable-app handling, redacted diagnostics and readable Markdown changelog.",
           "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.2.0/HeyDecrypt-1.2.0-unsigned.ipa",
-          "size": 14014790,
+          "size": 14174664,
           "minOSVersion": "16.0"
         },
         {
