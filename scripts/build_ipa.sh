@@ -4,8 +4,6 @@
 # Outputs:
 #   dist/HeyDecrypt-<version>-unsigned.ipa
 #   dist/HeyDecrypt-<version>-unsigned.ipa.sha256
-#   dist/HeyDecrypt-unsigned.ipa
-#   build/HeyDecrypt-unsigned.ipa (compatibility copy)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -56,8 +54,6 @@ mkdir -p "$ROOT/dist" "$ROOT/build"
 OUT="$ROOT/dist/HeyDecrypt-${VERSION}-unsigned.ipa"
 rm -f "$OUT"
 ( cd "$WORK" && zip -qry "$OUT" Payload )
-cp "$OUT" "$ROOT/dist/HeyDecrypt-unsigned.ipa"
-cp "$OUT" "$ROOT/build/HeyDecrypt-unsigned.ipa"
 
 if command -v sha256sum >/dev/null 2>&1; then
   ( cd "$ROOT/dist" && sha256sum "HeyDecrypt-${VERSION}-unsigned.ipa" > "HeyDecrypt-${VERSION}-unsigned.ipa.sha256" )
@@ -67,5 +63,4 @@ fi
 
 SIZE="$(du -h "$OUT" | awk '{print $1}')"
 echo "==> Wrote $OUT ($SIZE)"
-echo "    Copy: $ROOT/dist/HeyDecrypt-unsigned.ipa"
 echo "    Unsigned: sign it with your own certificate or Apple ID before installing."

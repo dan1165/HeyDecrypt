@@ -54,6 +54,7 @@ final class StoreBridge: @unchecked Sendable {
         let output: String?
         let apps: [StoreApp]?
         let externalVersionIdentifiers: [String]?
+        let displayVersion: String?
         let count: Int?
         let totalCount: Int?
         let page: Int?
@@ -282,6 +283,28 @@ final class StoreBridge: @unchecked Sendable {
             }
         }
         return []
+    }
+
+    /// Resolves the App Store marketing version for one external version ID.
+    func versionDisplayName(appID: Int64, bundleID: String?, externalVersionID: String) async -> String? {
+        var args = [
+            "get-version-metadata",
+            "--platform=iphone",
+            "--external-version-id=\(externalVersionID)"
+        ]
+        if appID != 0 {
+            args.append("--app-id=\(appID)")
+        } else if let bundleID, !bundleID.isEmpty {
+            args.append("--bundle-identifier=\(bundleID)")
+        }
+        let result = await run(args)
+        guard result.code == 0 else { return nil }
+        for entry in parseLogs(result.output).reversed() {
+            if entry.success == true, let displayVersion = entry.displayVersion, !displayVersion.isEmpty {
+                return displayVersion
+            }
+        }
+        return nil
     }
 
     /// Reads Apple's Commerce purchase history and extracts what was actually

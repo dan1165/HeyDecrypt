@@ -12,7 +12,7 @@ Use this checklist when testing on another device or iOS version in the supporte
 make ipa
 ```
 
-Sign `build/HeyDecrypt-unsigned.ipa` with xtool, AltStore, SideStore, Feather, or Sideloadly and install it. No App Group entitlement is required for the default build.
+Sign `dist/HeyDecrypt-<version>-unsigned.ipa` with xtool, AltStore, SideStore, Feather, or Sideloadly and install it. No App Group entitlement is required for the default build.
 
 ## 2. Launch and read Setup
 

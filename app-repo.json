@@ -2,7 +2,7 @@
   "name": "HeyDecrypt Repository",
   "identifier": "com.dan1165.heydecrypt.source",
   "subtitle": "On-device IPA decryption for iPhone.",
-  "description": "Decrypt iPhone apps you own directly on the phone. No Mac, helper, or TrollStore needed.\n\nHeyDecrypt is in beta. Supported iOS: 16.0–27.3 RC (hotd0g supported range). Tested on iPhone Air running iOS 27.2.1. Paid apps must already be owned by the signed-in Apple ID. Use only with apps you own or are authorized to analyze.",
+  "description": "Decrypt iPhone apps you own directly on the phone. No Mac, helper, or TrollStore needed.\n\nHeyDecrypt is in beta. Supported iOS: 16.0\u201327.3 RC (hotd0g supported range). Tested on iPhone Air running iOS 27.2.1. Paid apps must already be owned by the signed-in Apple ID. Use only with apps you own or are authorized to analyze.",
   "iconURL": "https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/Resources/AppIcon.png",
   "website": "https://github.com/dan1165/HeyDecrypt",
   "tintColor": "0A84FF",
@@ -15,15 +15,24 @@
       "bundleIdentifier": "com.dan1165.heydecrypt",
       "developerName": "dan1165",
       "subtitle": "On-device IPA decryptor",
-      "localizedDescription": "Decrypt apps you own on-device: App Store search, purchased and historical apps, paid/free split, TestFlight beta apps, top charts, region switching, older versions, icons and Files export.\n\nHeyDecrypt is in beta and requires iOS 16.0–27.3 RC. Paid apps must already be owned by your Apple ID.",
+      "localizedDescription": "Decrypt apps you own on-device: App Store search, purchased and historical apps, paid/free split, TestFlight beta apps, top charts, region switching, older versions, icons and Files export.\n\nHeyDecrypt is in beta and requires iOS 16.0\u201327.3 RC. Paid apps must already be owned by your Apple ID.",
       "iconURL": "https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/Resources/AppIcon.png",
       "tintColor": "0A84FF",
       "category": "utilities",
-      "version": "1.1.0",
-      "versionDate": "2026-12-31T00:00:00Z",
-      "size": 14112763,
-      "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.1.0/HeyDecrypt-1.1.0-unsigned.ipa",
+      "version": "1.2.0",
+      "versionDate": "2027-01-01T00:00:00Z",
+      "size": 14014790,
+      "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.2.0/HeyDecrypt-1.2.0-unsigned.ipa",
       "versions": [
+        {
+          "version": "1.2.0",
+          "buildVersion": "3",
+          "date": "2027-01-01",
+          "localizedDescription": "Live download size, speed and ETA, app sizes in lists, fixed version picker labels, TestFlight unavailable-app handling, redacted diagnostics and readable Markdown changelog.",
+          "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.2.0/HeyDecrypt-1.2.0-unsigned.ipa",
+          "size": 14014790,
+          "minOSVersion": "16.0"
+        },
         {
           "version": "1.1.0",
           "buildVersion": "2",
@@ -50,6 +59,17 @@
     }
   ],
   "news": [
+    {
+      "title": "HeyDecrypt 1.2.0 beta",
+      "identifier": "heydecrypt-1.2.0-beta",
+      "caption": "Live download stats, app sizes, version picker fixes and cleaner logs.",
+      "date": "2027-01-01",
+      "tintColor": "#0A84FF",
+      "imageURL": "https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/Resources/AppIcon.png",
+      "notify": false,
+      "url": "https://github.com/dan1165/HeyDecrypt/releases/tag/v1.2.0",
+      "appID": "com.dan1165.heydecrypt"
+    },
     {
       "title": "HeyDecrypt 1.1.0 beta",
       "identifier": "heydecrypt-1.1.0-beta",

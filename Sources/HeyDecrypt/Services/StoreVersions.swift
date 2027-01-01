@@ -5,33 +5,54 @@ import FoundationNetworking
 
 struct StoreVersion: Identifiable, Equatable {
     let externalVersionID: String
-    let displayVersion: String
+    let displayVersion: String?
     let isLatest: Bool
 
     var id: String { externalVersionID }
+
+    var title: String {
+        guard let displayVersion else { return isLatest ? "Latest Version" : "Older Version" }
+        return isLatest ? "Version \(displayVersion) (Latest)" : "Version \(displayVersion)"
+    }
 }
 
 enum StoreVersionService {
     private static let browserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
     /// Builds the selectable version list, newest first. External version IDs are
-    /// returned oldest-to-newest by the store; the public product page supplies
-    /// version numbers when its history matches the ID count.
-    static func versions(for app: StoreApp, externalIDs: [String], country: String) async -> [StoreVersion] {
+    /// returned oldest-to-newest by the store, while the public product page lists
+    /// version numbers newest-first. The two lists can differ when Apple hides old
+    /// releases, so pair them from the newest end and resolve any leftover IDs
+    /// through the store engine instead of treating the ID as a version number.
+    static func versions(
+        for app: StoreApp,
+        externalIDs: [String],
+        country: String,
+        resolveMissing: ((String) async -> String?)? = nil
+    ) async -> [StoreVersion] {
         let newestFirst = Array(externalIDs.reversed())
         guard !newestFirst.isEmpty else { return [] }
         let labels = await versionLabels(appID: app.id, country: country)
-        let exactMatch = labels.count == newestFirst.count
-        return newestFirst.enumerated().map { index, externalID in
-            let display: String
-            if exactMatch {
-                display = labels[index]
-            } else if index == 0, let version = app.version, !version.isEmpty {
-                display = version
-            } else {
-                display = externalID
+        var display: [String?] = Array(repeating: nil, count: newestFirst.count)
+        for (index, label) in labels.enumerated() where index < display.count {
+            display[index] = label
+        }
+        if display[0] == nil, let version = app.version, !version.isEmpty {
+            display[0] = version
+        }
+        if let resolveMissing {
+            for index in display.indices where display[index] == nil {
+                if let resolved = await resolveMissing(newestFirst[index]), !resolved.isEmpty {
+                    display[index] = resolved
+                }
             }
-            return StoreVersion(externalVersionID: externalID, displayVersion: display, isLatest: index == 0)
+        }
+        return newestFirst.enumerated().map { index, externalID in
+            StoreVersion(
+                externalVersionID: externalID,
+                displayVersion: display[index],
+                isLatest: index == 0
+            )
         }
     }
 

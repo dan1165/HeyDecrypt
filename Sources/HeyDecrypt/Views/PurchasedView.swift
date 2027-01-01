@@ -13,6 +13,7 @@ struct PurchasedView: View {
     @State private var query = ""
     @State private var filter: Filter = .all
     @State private var versionApp: StoreApp?
+    @State private var pendingVersionJob: PendingAppStoreJob?
 
     private var jobSheetPresented: Binding<Bool> {
         Binding(
@@ -112,11 +113,31 @@ struct PurchasedView: View {
             JobProgressView()
                 .environmentObject(model)
         }
-        .sheet(item: $versionApp) { app in
-            VersionPickerView(app: app)
-                .environmentObject(model)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+        .sheet(item: $versionApp, onDismiss: startPendingVersionJob) { app in
+            VersionPickerView(app: app) { selectedApp, externalID, label in
+                pendingVersionJob = PendingAppStoreJob(
+                    app: selectedApp,
+                    externalVersionID: externalID,
+                    versionLabel: label
+                )
+                versionApp = nil
+            }
+            .environmentObject(model)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func startPendingVersionJob() {
+        guard let pending = pendingVersionJob else { return }
+        pendingVersionJob = nil
+        Task { @MainActor in
+            await Task.yield()
+            await model.beginAppStoreJob(
+                pending.app,
+                externalVersionID: pending.externalVersionID,
+                versionLabel: pending.versionLabel
+            )
         }
     }
 

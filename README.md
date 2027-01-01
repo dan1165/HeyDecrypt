@@ -3,7 +3,7 @@
 **Decrypt iPhone apps you own, right on your iPhone.**  
 No Mac, no helper, no TrollStore, no jailbreak.
 
-[![Download latest IPA](https://img.shields.io/badge/Download_Latest_IPA-0A84FF?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/dan1165/HeyDecrypt/releases/latest/download/HeyDecrypt-unsigned.ipa)
+[![Download latest IPA](https://img.shields.io/badge/Download_Latest_IPA-0A84FF?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/dan1165/HeyDecrypt/releases/latest)
 [![Latest release](https://img.shields.io/github/v/release/dan1165/HeyDecrypt?style=for-the-badge&label=Release)](https://github.com/dan1165/HeyDecrypt/releases/latest)
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -11,14 +11,24 @@ No Mac, no helper, no TrollStore, no jailbreak.
 
 HeyDecrypt downloads or opens an encrypted app file (IPA), removes FairPlay and App Store account data, and saves a clean IPA to the Files app.
 
+## Features
+
+- Decrypt owned iPhone apps on-device — no Mac or TrollStore needed.
+- Download from the App Store with your Apple ID and search by name, bundle ID, or App Store link.
+- Top Free, Top Paid, and Top Grossing charts for any App Store region.
+- Purchased tab split into Paid, Free, and Price Unavailable, including removed apps and older versions.
+- Download and decrypt TestFlight beta apps.
+- Decrypt an encrypted IPA from Files without signing in.
+- Save to Files or share the finished IPA.
+- In-app update checks.
+
 ## Download
 
-**[Download latest IPA](https://github.com/dan1165/HeyDecrypt/releases/latest/download/HeyDecrypt-unsigned.ipa)** · [All releases](https://github.com/dan1165/HeyDecrypt/releases)
+**[Download latest IPA](https://github.com/dan1165/HeyDecrypt/releases/latest)** · [All releases](https://github.com/dan1165/HeyDecrypt/releases)
 
 Each release includes:
 
 - `HeyDecrypt-<version>-unsigned.ipa`
-- `HeyDecrypt-unsigned.ipa`
 - A matching `.sha256` checksum
 - `CHANGELOG.md`
 

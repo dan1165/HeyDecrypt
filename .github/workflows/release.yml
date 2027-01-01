@@ -96,40 +96,20 @@ jobs:
 
       - name: Build changelog
         run: |
-          PREVIOUS="$(git tag --list 'v*' --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)"
-          {
-            echo "> **Beta:** HeyDecrypt is still in beta and will receive frequent updates. Features and behavior may change between releases."
-            echo
-            echo "**Supported iOS:** 16.0 – 27.3 RC (the range supported by the hotd0g exploit). Newer iOS versions are not supported."
-            echo
-            echo "**Tested on:** iPhone Air running iOS 27.2.1."
-            echo
-            echo "## HeyDecrypt ${TAG#v}"
-            echo
-            echo "Commit: \`${GITHUB_SHA}\`"
-            echo
-            if [ -n "$PREVIOUS" ]; then
-              echo "Changes since \`${PREVIOUS}\`:"
-              echo
-              git log --pretty=format:'- %s (%h)' "${PREVIOUS}..${GITHUB_SHA}"
-              echo
-              echo
-              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREVIOUS}...${TAG}"
-            else
-              echo "Initial release."
-              echo
-              echo "- On-device FairPlay IPA decryption with an embedded Go/ipatool engine and Unicorn TCI"
-              echo "- App Store search, purchased apps split into paid and free, and purchase history amounts"
-              echo "- Native SwiftUI interface for iPhone on iOS 16.0 – 27.3 RC"
-              echo "- Save to Files, share, and decrypt an IPA already saved in Files"
-              echo "- In-app update checks with an update popup for newer GitHub releases"
-              echo "- \`NoCloudKit.dylib\` workaround for CloudKit-backed apps when re-signed"
-              echo
-              echo "**Install:** Download \`HeyDecrypt-${VERSION}-unsigned.ipa\`, sign it with your own certificate or Apple ID, and install on iOS 16.0 – 27.3 RC only. Tested on iPhone Air running iOS 27.2.1."
-              echo
-              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/commits/${TAG}"
-            fi
-          } > CHANGELOG.md
+          mkdir -p dist
+          python3 - "$VERSION" <<'PY' > dist/CHANGELOG.md
+          import re
+          import sys
+          from pathlib import Path
+
+          version = sys.argv[1]
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"(?ms)^##\s+\[?{re.escape(version)}\]?\s*$\n(.*?)(?=^##\s|\Z)"
+          match = re.search(pattern, text)
+          if not match or not match.group(1).strip():
+              raise SystemExit(f"CHANGELOG.md has no section for {version}")
+          print(match.group(1).strip())
+          PY
 
       - name: Publish GitHub release
         env:
@@ -139,15 +119,15 @@ jobs:
           ASSETS=(
             "dist/HeyDecrypt-${VERSION}-unsigned.ipa"
             "dist/HeyDecrypt-${VERSION}-unsigned.ipa.sha256"
-            "dist/HeyDecrypt-unsigned.ipa"
-            "CHANGELOG.md"
+            "dist/CHANGELOG.md"
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TITLE" --notes-file CHANGELOG.md --prerelease=false
+            gh release edit "$TAG" --title "$TITLE" --notes-file dist/CHANGELOG.md --prerelease=false
+            gh release delete-asset "$TAG" "HeyDecrypt-unsigned.ipa" --yes >/dev/null 2>&1 || true
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG" "${ASSETS[@]}" \
               --title "$TITLE" \
-              --notes-file CHANGELOG.md \
+              --notes-file dist/CHANGELOG.md \
               --target "$GITHUB_SHA"
           fi

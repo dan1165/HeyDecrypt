@@ -64,7 +64,8 @@ enum StoreChartService {
                 version: item.version,
                 price: item.amount,
                 currency: item.currency,
-                iconURL: item.iconURL
+                iconURL: item.iconURL,
+                sizeBytes: item.sizeBytes
             )
         }
     }

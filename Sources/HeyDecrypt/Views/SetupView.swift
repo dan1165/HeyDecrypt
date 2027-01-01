@@ -148,10 +148,7 @@ struct SetupView: View {
 
                 if !appUpdate.releaseNotes.isEmpty {
                     DisclosureGroup("Release Notes \(appUpdate.latestVersion)") {
-                        Text(appUpdate.releaseNotes.prefix(4000))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                        MarkdownChangelogView(markdown: String(appUpdate.releaseNotes.prefix(8000)))
                             .padding(.vertical, 4)
                     }
                 }
@@ -272,10 +269,15 @@ struct DiagnosticsView: View {
                     .disabled(model.diagnostics.isEmpty)
                 }
             } footer: {
-                Text("Passwords and tokens are never logged.")
+                Text("Emails, passwords, tokens and account identifiers are redacted from logs.")
             }
 
             Section {
+                ShareLink(item: model.diagnosticsText) {
+                    Label("Share Log", systemImage: "square.and.arrow.up")
+                }
+                .disabled(model.diagnostics.isEmpty)
+
                 Button {
                     Task { await model.resolveStaging() }
                 } label: {

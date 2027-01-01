@@ -80,14 +80,18 @@ public enum TFAPI {
             let bundle = firstString(in: item, keys: ["bundleId", "bundleID"]) ?? ""
             let developer = firstString(in: item, keys: ["developerName", "providerName"]).map(TFAppDetail.cleanDeveloperName)
             let versions = (item["versions"] as? [[String: Any]]) ?? (item["builds"] as? [[String: Any]]) ?? []
+            let latestBuild = versions.first { firstString(in: $0, keys: ["version", "shortVersion", "versionString"]) != nil } ?? versions.first
             let latest = versions.compactMap { firstString(in: $0, keys: ["version", "shortVersion", "versionString"]) }.first
+            let size = (latestBuild?["fileSize"] as? NSNumber)?.int64Value
+                ?? (latestBuild?["fileSizeBytes"] as? NSNumber)?.int64Value
+                ?? (item["fileSize"] as? NSNumber)?.int64Value
             // Logged so a download can be started without guessing ids.
             log("  app " + name + " | id " + appID + " | bundle " + bundle
                 + " | builds " + String(versions.count) + " | keys "
                 + item.keys.sorted().joined(separator: ","))
             return TFBetaApp(id: appID, name: name, bundleID: bundle,
                              latestVersion: latest, buildCount: versions.count,
-                             developerName: developer)
+                             developerName: developer, fileSizeBytes: size)
         }
         log("apps: \(apps.count) app(s), raw \(raw.count)")
         return apps

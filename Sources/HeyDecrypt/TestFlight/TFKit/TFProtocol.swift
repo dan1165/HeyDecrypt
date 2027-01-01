@@ -109,9 +109,12 @@ public struct TFBetaApp: Identifiable, Sendable, Hashable, Codable {
     /// apps that publish no icon of their own.
     public let iconTemplate: String?
     public let developerName: String?
+    public let fileSizeBytes: Int64?
+    public let availability: TFAppAvailability?
 
     public init(id: String, name: String, bundleID: String, latestVersion: String?,
-                buildCount: Int, iconTemplate: String? = nil, developerName: String? = nil) {
+                buildCount: Int, iconTemplate: String? = nil, developerName: String? = nil,
+                fileSizeBytes: Int64? = nil, availability: TFAppAvailability? = nil) {
         self.id = id
         self.name = name
         self.bundleID = bundleID
@@ -119,6 +122,16 @@ public struct TFBetaApp: Identifiable, Sendable, Hashable, Codable {
         self.buildCount = buildCount
         self.iconTemplate = iconTemplate
         self.developerName = developerName
+        self.fileSizeBytes = fileSizeBytes
+        self.availability = availability
+    }
+
+    /// Whether Apple currently serves a downloadable iOS build for this app.
+    /// Legacy cached entries without details are allowed to try once and show
+    /// a clean error if Apple no longer has the build.
+    public var isDownloadable: Bool {
+        guard let availability else { return true }
+        return availability == .testing
     }
 }
 

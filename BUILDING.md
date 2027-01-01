@@ -60,15 +60,13 @@ python3 scripts/verify_ipa.py
 
 - `dist/HeyDecrypt-<version>-unsigned.ipa`
 - `dist/HeyDecrypt-<version>-unsigned.ipa.sha256`
-- `dist/HeyDecrypt-unsigned.ipa` (stable-name copy used by GitHub release links)
-- `build/HeyDecrypt-unsigned.ipa` (compatibility copy)
 
 Build outputs are ignored by git. GitHub Actions builds the IPA on `macos-26-intel` with xtool. The IPA is **unsigned**; sign it with your own certificate or Apple ID (xtool, AltStore, SideStore, Feather, Sideloadly) before installing on a device.
 
 Other make targets:
 
 - `make app` — build the `.app` bundle only.
-- `make verify-ipa` — run `scripts/verify_ipa.py` against `dist/HeyDecrypt-unsigned.ipa`.
+- `make verify-ipa` — run `scripts/verify_ipa.py` against the latest versioned IPA in `dist/`.
 - `make engine-libs` — rebuild `Vendor/libunicorn.a` and `Vendor/libheydecrypt_engine.a` from the pinned commits. Needs Go 1.25+, clang, cmake, ninja, llvm tools and an iPhoneOS SDK.
 - `make tweak` — rebuild `Tweaks/NoCloudKit/NoCloudKit.dylib` and copy it to `build/NoCloudKit.dylib`. Needs clang, `ld64.lld` and an iPhoneOS SDK.
 - `make clean` — remove `.build`, `xtool`, `.bsp`, `build/` and `dist/`.
@@ -100,7 +98,7 @@ Runs on pushes to `main`, pull requests, and manual dispatch:
 1. Installs xtool on `macos-26-intel`.
 2. Builds the unsigned IPA with `scripts/build_ipa.sh`.
 3. Verifies it with `scripts/verify_ipa.py`.
-4. Uploads `dist/*.ipa` and `dist/*.sha256` as the `HeyDecrypt-unsigned-ipa` workflow artifact.
+4. Uploads the versioned `dist/*.ipa` and `dist/*.sha256` as the workflow artifact.
 
 ### Release — `.github/workflows/release.yml`
 
@@ -111,15 +109,15 @@ Runs on every push to `main`, on `v*` tags, and on manual dispatch.
    - On a `main` push: if a GitHub release for `v<version>` already exists, it stops; if not, it marks a release as needed.
    - On a `v*` tag push: verifies the tag matches `Info.plist`, then rebuilds/updates that release.
 2. **Release job (`macos-26-intel`)** runs only when needed. It installs xtool, builds the unsigned IPA with `scripts/build_ipa.sh`, and verifies it with `scripts/verify_ipa.py`.
-3. Generates `CHANGELOG.md` from commits since the previous version tag (or initial-release notes for the first release).
-4. Creates the GitHub release and tag `v<version>` (or edits/uploads to an existing release) with the versioned IPA, stable-name IPA, checksum and `CHANGELOG.md`.
+3. Extracts the current version's section from the committed `CHANGELOG.md` into a release-only `dist/CHANGELOG.md`.
+4. Creates the GitHub release and tag `v<version>` (or edits/uploads to an existing release) with only the versioned IPA, checksum and current-version `CHANGELOG.md`.
 
-Generated changelogs and GitHub releases include the beta notice, the supported iOS range (`16.0 – 27.3 RC`), and the tested device (`iPhone Air, iOS 27.2.1`). Release titles use the `(Beta)` suffix.
+Release notes contain only the current version's changes and fixes. Release titles use the `(Beta)` suffix; beta and device-compatibility details stay in the README and this guide.
 
 To cut a release:
 
 ```bash
-# 1. Update Info.plist version/build and altstore.json + app-repo.json
+# 1. Update Info.plist version/build, CHANGELOG.md and altstore.json + app-repo.json
 make ipa   # optional local check; note the IPA size for the source files
 git add Info.plist altstore.json app-repo.json
 git commit -m "Release 1.0.1"
@@ -137,7 +135,7 @@ git push origin v1.0.1
 
 After a release, confirm the size in `altstore.json` and `app-repo.json` matches the published IPA; macOS CI builds can differ slightly from local builds.
 
-The generated `CHANGELOG.md` is a release asset and is not committed to the repository.
+`CHANGELOG.md` is committed with a section per version. The release workflow extracts only the current version for the release notes and release asset.
 
 ## In-app update check
 

@@ -13,6 +13,7 @@ enum PriceLookup {
         let name: String?
         let bundleID: String?
         let version: String?
+        let sizeBytes: Int64?
     }
 
     static func lookup(ids: [Int64], country: String) async -> [Int64: Price] {
@@ -74,7 +75,9 @@ enum PriceLookup {
                     iconURL: artwork.flatMap { URL(string: $0) },
                     name: row["trackName"] as? String,
                     bundleID: row["bundleId"] as? String,
-                    version: row["version"] as? String
+                    version: row["version"] as? String,
+                    sizeBytes: (row["fileSizeBytes"] as? NSNumber)?.int64Value
+                        ?? Int64((row["fileSizeBytes"] as? String) ?? "")
                 )
             }
             return results

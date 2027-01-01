@@ -5,6 +5,7 @@ struct AppStoreView: View {
     @State private var query = ""
     @State private var showRegionPicker = false
     @State private var versionApp: StoreApp?
+    @State private var pendingVersionJob: PendingAppStoreJob?
     @State private var lockedPaidApp: StoreApp?
 
     private var jobSheetPresented: Binding<Bool> {
@@ -12,6 +13,19 @@ struct AppStoreView: View {
             get: { model.activeJobID != nil },
             set: { if !$0 { model.dismissActiveJob() } }
         )
+    }
+
+    private func startPendingVersionJob() {
+        guard let pending = pendingVersionJob else { return }
+        pendingVersionJob = nil
+        Task { @MainActor in
+            await Task.yield()
+            await model.beginAppStoreJob(
+                pending.app,
+                externalVersionID: pending.externalVersionID,
+                versionLabel: pending.versionLabel
+            )
+        }
     }
 
     private var trimmedQuery: String {
@@ -61,11 +75,18 @@ struct AppStoreView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(item: $versionApp) { app in
-            VersionPickerView(app: app)
-                .environmentObject(model)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+        .sheet(item: $versionApp, onDismiss: startPendingVersionJob) { app in
+            VersionPickerView(app: app) { selectedApp, externalID, label in
+                pendingVersionJob = PendingAppStoreJob(
+                    app: selectedApp,
+                    externalVersionID: externalID,
+                    versionLabel: label
+                )
+                versionApp = nil
+            }
+            .environmentObject(model)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .task(id: "\(model.storeRegion)|\(model.chartKind.rawValue)|\(model.account.signedIn)") {
             await model.loadChart()

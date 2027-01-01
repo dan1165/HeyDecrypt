@@ -1,6 +1,5 @@
 SHELL := /bin/sh
 BUILD_DIR := build
-IPA_NAME := HeyDecrypt-unsigned.ipa
 
 .PHONY: help ipa app engine-libs tweak verify-ipa clean
 
@@ -10,13 +9,12 @@ help:
 	@echo "  make app          Build the .app bundle only (xtool dev build)"
 	@echo "  make engine-libs  Rebuild Vendor/libunicorn.a + libheydecrypt_engine.a from pinned sources"
 	@echo "  make tweak        Build Tweaks/NoCloudKit/NoCloudKit.dylib"
-	@echo "  make verify-ipa   Verify dist/HeyDecrypt-unsigned.ipa structure"
+	@echo "  make verify-ipa   Verify the versioned unsigned IPA structure"
 	@echo "  make clean        Remove build outputs (keeps checked-in Vendor libs)"
 
 ipa:
 	./scripts/build_ipa.sh
-	@echo "Wrote dist/$(IPA_NAME) — sign it with AltStore, SideStore, Feather, Sideloadly, or xtool."
-	@echo "Compatibility copy: $(BUILD_DIR)/$(IPA_NAME)"
+	@echo "Sign it with AltStore, SideStore, Feather, Sideloadly, or xtool."
 
 verify-ipa:
 	python3 scripts/verify_ipa.py

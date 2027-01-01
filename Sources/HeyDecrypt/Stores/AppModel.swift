@@ -84,9 +84,17 @@ final class AppModel: ObservableObject {
     private var didBootstrap = false
     private var cancelFlags: [String: CancelFlag] = [:]
     private var activeTask: Task<Void, Never>?
+
+    private struct DownloadTracker {
+        var lastBytes: Int64 = 0
+        var lastTime = Date()
+        var speed: Double = 0
+    }
+    private var testFlightDownloadTrackers: [String: DownloadTracker] = [:]
     private static let storeRegionKey = "heydecrypt.storeRegion"
 
     private struct OwnedAppsCacheFile: Codable {
+        let version: Int?
         let email: String?
         let updated: Date
         let apps: [OwnedApp]
@@ -99,11 +107,13 @@ final class AppModel: ObservableObject {
     }
 
     private struct MetadataCacheFile: Codable {
+        let version: Int?
         let updated: Date
         let items: [String: PriceLookup.Price]
     }
 
     private struct ChartCacheFile: Codable {
+        let version: Int?
         let updated: Date
         let apps: [StoreApp]
     }
@@ -143,6 +153,9 @@ final class AppModel: ObservableObject {
     func bootstrap() async {
         guard !didBootstrap else { return }
         didBootstrap = true
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        appendDiagnostic("HeyDecrypt \(version) (\(build)) · iOS \(UIDevice.current.systemVersion) · \(UIDevice.current.model)")
         refreshLibrary()
         await resolveStaging()
         await refreshAccount()
@@ -273,6 +286,7 @@ final class AppModel: ObservableObject {
         let file = cacheDirectory.appendingPathComponent("ownedApps.json")
         guard let data = try? Data(contentsOf: file),
               let cached = try? JSONDecoder().decode(OwnedAppsCacheFile.self, from: data),
+              cached.version == 2,
               cached.email == email else { return }
         ownedApps = cached.apps
         ownedAppIDs = Set(cached.apps.map(\.id))
@@ -285,7 +299,7 @@ final class AppModel: ObservableObject {
         guard let email = account.email else { return }
         ensureCacheDirectory()
         let file = cacheDirectory.appendingPathComponent("ownedApps.json")
-        let cached = OwnedAppsCacheFile(email: email, updated: Date(), apps: ownedApps)
+        let cached = OwnedAppsCacheFile(version: 2, email: email, updated: Date(), apps: ownedApps)
         guard let data = try? JSONEncoder().encode(cached) else { return }
         try? data.write(to: file, options: .atomic)
         var values = URLResourceValues()
@@ -331,7 +345,8 @@ final class AppModel: ObservableObject {
         if entry == nil {
             let file = cacheDirectory.appendingPathComponent("metadata-\(country).json")
             if let data = try? Data(contentsOf: file),
-               let cached = try? JSONDecoder().decode(MetadataCacheFile.self, from: data) {
+               let cached = try? JSONDecoder().decode(MetadataCacheFile.self, from: data),
+               cached.version == 2 {
                 entry = (cached.updated, cached.items)
                 memoryMetadata[country] = entry
             }
@@ -365,7 +380,7 @@ final class AppModel: ObservableObject {
             memoryMetadata[country] = (updated, merged)
             ensureCacheDirectory()
             let file = cacheDirectory.appendingPathComponent("metadata-\(country).json")
-            if let data = try? JSONEncoder().encode(MetadataCacheFile(updated: updated, items: merged)) {
+            if let data = try? JSONEncoder().encode(MetadataCacheFile(version: 2, updated: updated, items: merged)) {
                 try? data.write(to: file, options: .atomic)
             }
         }
@@ -383,6 +398,7 @@ final class AppModel: ObservableObject {
         let file = cacheDirectory.appendingPathComponent("chart-\(region.lowercased())-\(kind.rawValue).json")
         guard let data = try? Data(contentsOf: file),
               let cached = try? JSONDecoder().decode(ChartCacheFile.self, from: data),
+              cached.version == 2,
               !cached.apps.isEmpty else { return nil }
         memoryCharts[key] = (cached.updated, cached.apps)
         let fresh = now.timeIntervalSince(cached.updated) < Self.chartCacheTTL
@@ -396,7 +412,7 @@ final class AppModel: ObservableObject {
         memoryCharts[key] = (updated, apps)
         ensureCacheDirectory()
         let file = cacheDirectory.appendingPathComponent("chart-\(region.lowercased())-\(kind.rawValue).json")
-        if let data = try? JSONEncoder().encode(ChartCacheFile(updated: updated, apps: apps)) {
+        if let data = try? JSONEncoder().encode(ChartCacheFile(version: 2, updated: updated, apps: apps)) {
             try? data.write(to: file, options: .atomic)
         }
     }
@@ -490,6 +506,9 @@ final class AppModel: ObservableObject {
                     } else {
                         history = nil
                         appendDiagnostic("Purchase history lookup unavailable: \(error.heyDisplayMessage)")
+                        if let api = error as? APIErrorEnvelope, let raw = api.raw {
+                            appendDiagnostic("Purchase history detail: \(raw)")
+                        }
                     }
                 }
             }
@@ -502,7 +521,7 @@ final class AppModel: ObservableObject {
                     payments[payment.id] = payment
                 }
                 historyItems = history.items ?? []
-                appendDiagnostic("Purchase history: \(historyItems.count) app(s), \(payments.count) priced, from \(history.invoices ?? 0) invoice(s)")
+                appendDiagnostic("Purchase history: \(historyItems.count) app(s), \(payments.count) priced, from \(history.invoices ?? 0) invoice(s)\(history.complete == false ? " (incomplete response)" : "")")
             }
 
             var combined = apps
@@ -521,7 +540,8 @@ final class AppModel: ObservableObject {
                     version: nil,
                     price: nil,
                     currency: item.currency,
-                    iconURL: nil
+                    iconURL: nil,
+                    sizeBytes: nil
                 ))
             }
             ownedAppIDs.formUnion(historicalIDs)
@@ -542,6 +562,7 @@ final class AppModel: ObservableObject {
                 let name = app.name.isEmpty ? (lookup?.name ?? "App \(app.id)") : app.name
                 let version = (app.version?.isEmpty == false ? app.version : lookup?.version)
                 let iconURL = lookup?.iconURL ?? app.iconURL
+                let sizeBytes = lookup?.sizeBytes ?? app.sizeBytes
                 let isHistorical = historicalIDs.contains(app.id)
 
                 if let payment = payments[app.id] {
@@ -553,6 +574,7 @@ final class AppModel: ObservableObject {
                         price: payment.price,
                         currency: payment.currency,
                         iconURL: iconURL,
+                        sizeBytes: sizeBytes,
                         source: .purchaseHistory,
                         isHistorical: isHistorical
                     )
@@ -568,6 +590,7 @@ final class AppModel: ObservableObject {
                     price: resolvedPrice,
                     currency: currency,
                     iconURL: iconURL,
+                    sizeBytes: sizeBytes,
                     source: resolvedPrice == nil ? .unavailable : .storeListing,
                     isHistorical: isHistorical
                 )
@@ -673,6 +696,10 @@ final class AppModel: ObservableObject {
             errorBanner = "Sign in to TestFlight first."
             return
         }
+        guard app.isDownloadable else {
+            errorBanner = "This TestFlight app has no active build available. It may have expired or been removed."
+            return
+        }
         guard let root = staging?.rootURL, staging?.available == true else {
             errorBanner = "No FairPlay staging path is available. Open Setup and check the diagnostics."
             selectedTab = .setup
@@ -693,9 +720,60 @@ final class AppModel: ObservableObject {
         upsert(job)
         activeJobID = job.id
         isProcessingJob = true
-        appendDiagnostic("TestFlight job \(job.id) started: \(title) [\(app.id)]")
+        appendDiagnostic("TestFlight job \(job.id) started: \(title) [\(app.id)] bundle=\(app.bundleID.isEmpty ? "-" : app.bundleID) build=\(app.latestVersion ?? "-")")
         activeTask = Task { [weak self] in
             await self?.runTestFlightJob(jobID: job.id, app: app, title: title, stagingRoot: root, flag: flag)
+        }
+    }
+
+    private func applyTestFlightDownloadProgress(
+        jobID: String,
+        fraction: Double,
+        done: Int64?,
+        total: Int64?,
+        message: String
+    ) {
+        let progress = min(0.32, max(0.05, 0.05 + 0.27 * min(1, max(0, fraction))))
+        if let done, let total, total > 0 {
+            var tracker = testFlightDownloadTrackers[jobID] ?? DownloadTracker()
+            let now = Date()
+            if tracker.lastBytes == 0, done > 0 {
+                tracker.lastTime = now
+                tracker.lastBytes = done
+            } else {
+                let elapsed = now.timeIntervalSince(tracker.lastTime)
+                if elapsed >= 0.35 {
+                    let delta = max(0, done - tracker.lastBytes)
+                    let instant = Double(delta) / elapsed
+                    tracker.speed = tracker.speed == 0 ? instant : tracker.speed * 0.65 + instant * 0.35
+                    tracker.lastBytes = done
+                    tracker.lastTime = now
+                }
+            }
+            testFlightDownloadTrackers[jobID] = tracker
+            let eta: Double?
+            if done >= total {
+                eta = 0
+            } else if tracker.speed > 0 {
+                eta = Double(total - done) / tracker.speed
+            } else {
+                eta = nil
+            }
+            update(jobID) { job in
+                guard job.status == "running" else { return }
+                job.progress = max(job.progress, progress)
+                job.message = message
+                job.downloadedBytes = done
+                job.totalBytes = total
+                job.downloadSpeed = tracker.speed > 0 ? tracker.speed : nil
+                job.etaSeconds = eta
+            }
+        } else {
+            update(jobID) { job in
+                guard job.status == "running" else { return }
+                job.progress = max(job.progress, progress)
+                job.message = message
+            }
         }
     }
 
@@ -707,6 +785,7 @@ final class AppModel: ObservableObject {
             if let downloaded {
                 testFlight.cleanupDownload(downloaded)
             }
+            testFlightDownloadTrackers.removeValue(forKey: jobID)
             try? manager.removeItem(at: work)
             finishJobBookkeeping(jobID)
         }
@@ -717,26 +796,42 @@ final class AppModel: ObservableObject {
                 job.stage = "downloading"
                 job.progress = 0.05
                 job.message = "Starting TestFlight download…"
+                job.downloadedBytes = 0
+                job.totalBytes = nil
+                job.downloadSpeed = nil
+                job.etaSeconds = nil
             }
+            appendDiagnostic("TestFlight download started: \(app.name) [\(app.id)] bundle=\(app.bundleID)")
+            let downloadStarted = Date()
+            testFlightDownloadTrackers.removeValue(forKey: jobID)
             let result = try await testFlight.download(
                 app: app,
                 isCancelled: { flag.isCancelled },
-                progress: { [weak self] fraction, message in
+                progress: { [weak self] fraction, done, total, message in
                     guard let self, !flag.isCancelled else { return }
-                    self.update(jobID) { job in
-                        guard job.status == "running" else { return }
-                        job.progress = min(0.32, max(job.progress, 0.05 + 0.27 * min(1, max(0, fraction))))
-                        job.message = message
-                    }
+                    self.applyTestFlightDownloadProgress(
+                        jobID: jobID,
+                        fraction: fraction,
+                        done: done,
+                        total: total,
+                        message: message
+                    )
                 }
             )
             downloaded = result
+            testFlightDownloadTrackers.removeValue(forKey: jobID)
             if flag.isCancelled { throw CancellationError() }
-            appendDiagnostic("Downloaded encrypted TestFlight IPA (\(fileSize(result.outputURL).byteCountText))")
+            let downloadedSize = fileSize(result.outputURL)
+            let elapsed = String(format: "%.1f", Date().timeIntervalSince(downloadStarted))
+            appendDiagnostic("Downloaded encrypted TestFlight IPA (\(downloadedSize.byteCountText)) build=\(result.buildID) in \(elapsed)s")
             update(jobID) { job in
                 job.stage = "decrypting"
                 job.progress = 0.35
                 job.message = "Unpacking and starting FairPlay…"
+                job.downloadedBytes = downloadedSize
+                job.totalBytes = downloadedSize
+                job.downloadSpeed = nil
+                job.etaSeconds = nil
             }
             let outcome = try await decryptInBackground(
                 ipaURL: result.outputURL,
@@ -748,13 +843,24 @@ final class AppModel: ObservableObject {
             guard !flag.isCancelled else { throw CancellationError() }
             try finishJob(jobID: jobID, outcome: outcome, title: title)
         } catch {
-            failJob(jobID: jobID, error: error, cancelled: flag.isCancelled)
+            if !flag.isCancelled, !(error is CancellationError) {
+                appendDiagnostic("TestFlight job \(jobID) error: \(error.localizedDescription)")
+                failJob(
+                    jobID: jobID,
+                    error: DisplayMessageError(message: testFlight.friendlyErrorMessage(for: error)),
+                    cancelled: false
+                )
+            } else {
+                failJob(jobID: jobID, error: error, cancelled: flag.isCancelled)
+            }
         }
     }
 
     func loadVersions(for app: StoreApp) async throws -> [StoreVersion] {
         let ids = try await bridge.versions(appID: app.id, bundleID: app.bundleID)
-        return await StoreVersionService.versions(for: app, externalIDs: ids, country: storeRegion)
+        return await StoreVersionService.versions(for: app, externalIDs: ids, country: storeRegion) { [bridge] externalID in
+            await bridge.versionDisplayName(appID: app.id, bundleID: app.bundleID, externalVersionID: externalID)
+        }
     }
 
     func beginAppStoreJob(_ app: StoreApp, externalVersionID: String? = nil, versionLabel: String? = nil) async {
@@ -782,9 +888,62 @@ final class AppModel: ObservableObject {
         upsert(job)
         activeJobID = job.id
         isProcessingJob = true
-        appendDiagnostic("Job \(job.id) started: \(title) [\(app.id)]\(externalVersionID.map { " version \($0)" } ?? "")")
+        appendDiagnostic("Job \(job.id) started: \(title) [\(app.id)] bundle=\(app.bundleID.isEmpty ? "-" : app.bundleID)\(externalVersionID.map { " externalVersion=\($0)" } ?? "")")
         activeTask = Task { [weak self] in
             await self?.runAppStoreJob(jobID: job.id, app: app, externalVersionID: externalVersionID, title: title, stagingRoot: root, flag: flag)
+        }
+    }
+
+    private func monitorAppStoreDownload(jobID: String, outputURL: URL, flag: CancelFlag) async {
+        let tmpURL = URL(fileURLWithPath: outputURL.path + ".tmp")
+        let sizeURL = URL(fileURLWithPath: tmpURL.path + ".size")
+        var lastSample = Date()
+        var lastBytes: Int64 = 0
+        var speed: Double = 0
+        while !Task.isCancelled && !flag.isCancelled {
+            let bytes = fileSize(tmpURL)
+            let totalText = try? String(contentsOf: sizeURL, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let total = totalText.flatMap(Int64.init).flatMap { $0 > 0 ? $0 : nil }
+            let now = Date()
+            let elapsed = now.timeIntervalSince(lastSample)
+            if lastBytes == 0, bytes > 0 {
+                lastSample = now
+                lastBytes = bytes
+            } else if elapsed >= 0.35 {
+                let delta = max(0, bytes - lastBytes)
+                let instant = Double(delta) / elapsed
+                if bytes > 0 {
+                    speed = speed == 0 ? instant : speed * 0.65 + instant * 0.35
+                } else {
+                    speed = 0
+                }
+                lastBytes = bytes
+                lastSample = now
+            }
+            var eta: Double?
+            if let total {
+                if bytes >= total {
+                    eta = 0
+                } else if speed > 0 {
+                    eta = Double(total - bytes) / speed
+                }
+            }
+            update(jobID) { job in
+                guard job.stage == "downloading" else { return }
+                if bytes > 0 {
+                    job.message = "Downloading the encrypted IPA from the App Store…"
+                }
+                job.downloadedBytes = bytes
+                job.totalBytes = total
+                job.downloadSpeed = speed > 0 ? speed : nil
+                job.etaSeconds = eta
+                if let total {
+                    let fraction = min(1.0, max(0.0, Double(bytes) / Double(total)))
+                    job.progress = 0.05 + 0.30 * fraction
+                }
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
         }
     }
 
@@ -802,20 +961,38 @@ final class AppModel: ObservableObject {
                 job.stage = "downloading"
                 job.progress = 0.05
                 job.message = "Starting the local App Store engine…"
+                job.downloadedBytes = 0
+                job.totalBytes = nil
+                job.downloadSpeed = nil
+                job.etaSeconds = nil
             }
             let output = work.appendingPathComponent("encrypted.ipa")
+            let downloadStarted = Date()
+            appendDiagnostic("App Store download started: \(app.name) [\(app.id)]")
+            let monitor = Task { [weak self] in
+                await self?.monitorAppStoreDownload(jobID: jobID, outputURL: output, flag: flag)
+            }
+            defer { monitor.cancel() }
             let downloaded = try await bridge.download(
                 appID: app.id,
                 bundleID: app.bundleID,
                 externalVersionID: externalVersionID,
                 outputURL: output
             )
+            monitor.cancel()
             if flag.isCancelled { throw CancellationError() }
-            appendDiagnostic("Downloaded encrypted IPA (\(fileSize(downloaded).byteCountText))")
+            let downloadedSize = fileSize(downloaded)
+            let elapsed = String(format: "%.1f", Date().timeIntervalSince(downloadStarted))
+            appendDiagnostic("Downloaded encrypted IPA (\(downloadedSize.byteCountText)) in \(elapsed)s")
+            appendDiagnostic("Starting FairPlay decryption for job \(jobID)")
             update(jobID) { job in
                 job.stage = "decrypting"
                 job.progress = 0.35
                 job.message = "Unpacking and starting FairPlay…"
+                job.downloadedBytes = downloadedSize
+                job.totalBytes = downloadedSize
+                job.downloadSpeed = nil
+                job.etaSeconds = nil
             }
             let outcome = try await decryptInBackground(
                 ipaURL: downloaded,
@@ -1078,10 +1255,10 @@ final class AppModel: ObservableObject {
     func appendDiagnostic(_ line: String) {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        let clean = line.replacingOccurrences(of: "\n", with: " ")
+        let clean = DiagnosticsRedactor.redact(line.replacingOccurrences(of: "\n", with: " "))
         diagnostics.append("[\(formatter.string(from: Date()))] \(clean)")
-        if diagnostics.count > 500 {
-            diagnostics.removeFirst(diagnostics.count - 500)
+        if diagnostics.count > 1000 {
+            diagnostics.removeFirst(diagnostics.count - 1000)
         }
     }
 
@@ -1090,7 +1267,7 @@ final class AppModel: ObservableObject {
     }
 
     var diagnosticsText: String {
-        diagnostics.joined(separator: "\n")
+        DiagnosticsRedactor.redact(diagnostics.joined(separator: "\n"))
     }
 
     // MARK: - File helpers

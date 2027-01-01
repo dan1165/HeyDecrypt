@@ -13,7 +13,9 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_IPA = ROOT / "dist" / "HeyDecrypt-unsigned.ipa"
+def default_ipa() -> Path | None:
+    candidates = sorted((ROOT / "dist").glob("HeyDecrypt-*-unsigned.ipa"))
+    return candidates[-1] if candidates else None
 
 
 def fail(message: str) -> None:
@@ -22,7 +24,12 @@ def fail(message: str) -> None:
 
 
 def main() -> None:
-    ipa = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_IPA
+    if len(sys.argv) > 1:
+        ipa = Path(sys.argv[1])
+    else:
+        ipa = default_ipa()
+        if ipa is None:
+            fail("no dist/HeyDecrypt-<version>-unsigned.ipa found")
     if not ipa.is_file():
         fail(f"{ipa} does not exist")
 

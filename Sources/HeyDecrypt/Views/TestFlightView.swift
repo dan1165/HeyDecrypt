@@ -333,6 +333,9 @@ struct TestFlightAppRow: View {
         if app.buildCount > 0 {
             parts.append("\(app.buildCount) \(app.buildCount == 1 ? "build" : "builds")")
         }
+        if let size = app.fileSizeBytes, size > 0 {
+            parts.append(size.byteCountText)
+        }
         return parts.isEmpty ? "TestFlight" : parts.joined(separator: " · ")
     }
 
@@ -362,17 +365,23 @@ struct TestFlightAppRow: View {
 
             Spacer(minLength: 8)
 
-            switch mode {
-            case .ready:
-                Button("Decrypt", action: onDecrypt)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-            case .setup:
-                Button("Setup", action: onSetup)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            case .busy:
-                ProgressView()
+            if !app.isDownloadable {
+                Text("Unavailable")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                switch mode {
+                case .ready:
+                    Button("Decrypt", action: onDecrypt)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                case .setup:
+                    Button("Setup", action: onSetup)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                case .busy:
+                    ProgressView()
+                }
             }
         }
         .padding(.vertical, 2)

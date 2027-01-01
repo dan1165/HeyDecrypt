@@ -123,6 +123,8 @@ enum StoreSearch {
             ?? (row["artworkUrl100"] as? String)
             ?? (row["artworkUrl60"] as? String)
         let iconURL = artwork.flatMap { URL(string: $0) }
+        let sizeBytes = (row["fileSizeBytes"] as? NSNumber)?.int64Value
+            ?? Int64((row["fileSizeBytes"] as? String) ?? "")
         return StoreApp(
             id: id,
             bundleID: bundleID,
@@ -130,7 +132,8 @@ enum StoreSearch {
             version: version,
             price: price,
             currency: currency,
-            iconURL: iconURL
+            iconURL: iconURL,
+            sizeBytes: sizeBytes
         )
     }
 }

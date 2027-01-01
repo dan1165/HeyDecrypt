@@ -4,6 +4,7 @@ struct VersionPickerView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let app: StoreApp
+    let onSelect: (StoreApp, String, String?) -> Void
 
     @State private var versions: [StoreVersion] = []
     @State private var isLoading = true
@@ -61,23 +62,19 @@ struct VersionPickerView: View {
                     Section {
                         ForEach(versions) { version in
                             Button {
-                                let target = app
-                                let label = version.displayVersion
-                                let externalID = version.externalVersionID
+                                onSelect(app, version.externalVersionID, version.displayVersion)
                                 dismiss()
-                                Task { @MainActor in
-                                    try? await Task.sleep(nanoseconds: 300_000_000)
-                                    await model.beginAppStoreJob(target, externalVersionID: externalID, versionLabel: label)
-                                }
                             } label: {
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(version.isLatest ? "Version \(version.displayVersion) (Latest)" : "Version \(version.displayVersion)")
+                                        Text(version.title)
                                             .foregroundStyle(.primary)
-                                        Text(version.externalVersionID)
-                                            .font(.caption2)
-                                            .foregroundStyle(.tertiary)
-                                            .lineLimit(1)
+                                        if version.displayVersion == nil {
+                                            Text("Build \(version.externalVersionID)")
+                                                .font(.caption2)
+                                                .foregroundStyle(.tertiary)
+                                                .lineLimit(1)
+                                        }
                                     }
                                     Spacer(minLength: 8)
                                     Image(systemName: "arrow.down.circle")

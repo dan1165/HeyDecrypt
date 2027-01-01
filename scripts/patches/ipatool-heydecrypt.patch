@@ -746,6 +746,23 @@ index 85650cc..346f824 100644
 -	return nil
 +	return ring, nil
  }
+diff --git a/pkg/appstore/appstore_download.go b/pkg/appstore/appstore_download.go
+index f1c3886..319b2d7 100644
+--- a/pkg/appstore/appstore_download.go
++++ b/pkg/appstore/appstore_download.go
+@@ -278,6 +278,12 @@ func (t *appstore) downloadFile(ctx context.Context, src, dst string, progress *
+ 		return err
+ 	}
+ 
++	if total >= 0 {
++		_ = os.WriteFile(dst+".size", []byte(strconv.FormatInt(total, 10)), 0644)
++	} else {
++		_ = os.Remove(dst + ".size")
++	}
++
+ 	if complete {
+ 		return nil
+ 	}
 diff --git a/pkg/appstore/appstore_owned_apps.go b/pkg/appstore/appstore_owned_apps.go
 index 33d5d1e..bdacdaf 100644
 --- a/pkg/appstore/appstore_owned_apps.go

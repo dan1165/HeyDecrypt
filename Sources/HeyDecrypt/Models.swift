@@ -32,6 +32,7 @@ struct StoreApp: Codable, Equatable, Identifiable {
     let price: Double?
     let currency: String?
     let iconURL: URL?
+    let sizeBytes: Int64?
 
     var subtitle: String {
         var parts: [String] = []
@@ -41,6 +42,9 @@ struct StoreApp: Codable, Equatable, Identifiable {
             parts.append("\(code) \(String(format: "%.2f", price))")
         } else {
             parts.append("Free")
+        }
+        if let sizeBytes, sizeBytes > 0 {
+            parts.append(sizeBytes.byteCountText)
         }
         return parts.joined(separator: " · ")
     }
@@ -70,6 +74,26 @@ struct CommerceHistoryResult: Codable {
     let invoices: Int?
     let complete: Bool?
     let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case apps, items, invoices, complete, error
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // The Go bridge serializes empty slices as JSON null.
+        apps = try container.decodeIfPresent([PurchasePayment].self, forKey: .apps) ?? []
+        items = try container.decodeIfPresent([CommerceHistoryItem].self, forKey: .items)
+        invoices = try container.decodeIfPresent(Int.self, forKey: .invoices)
+        complete = try container.decodeIfPresent(Bool.self, forKey: .complete)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+/// Wraps an already user-safe error message without exposing raw framework text.
+struct DisplayMessageError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }
 
 /// An app from the account's App Store purchase history.
@@ -87,6 +111,7 @@ struct OwnedApp: Identifiable, Equatable, Codable {
     let price: Double?
     let currency: String?
     let iconURL: URL?
+    let sizeBytes: Int64?
     let source: PriceSource
     let isHistorical: Bool
 
@@ -111,6 +136,9 @@ struct OwnedApp: Identifiable, Equatable, Codable {
         var parts: [String] = []
         if let version, !version.isEmpty { parts.append("v\(version)") }
         parts.append(priceLabel)
+        if let sizeBytes, sizeBytes > 0 {
+            parts.append(sizeBytes.byteCountText)
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -122,7 +150,8 @@ struct OwnedApp: Identifiable, Equatable, Codable {
             version: version,
             price: price,
             currency: currency,
-            iconURL: iconURL
+            iconURL: iconURL,
+            sizeBytes: sizeBytes
         )
     }
 }
@@ -155,6 +184,12 @@ struct JobResult: Codable, Equatable {
     let downloadPath: String
 }
 
+struct PendingAppStoreJob {
+    let app: StoreApp
+    let externalVersionID: String
+    let versionLabel: String?
+}
+
 struct Job: Codable, Equatable, Identifiable {
     let id: String
     let type: String
@@ -169,6 +204,10 @@ struct Job: Codable, Equatable, Identifiable {
     var result: JobResult?
     let createdAt: String
     var updatedAt: String
+    var downloadedBytes: Int64? = nil
+    var totalBytes: Int64? = nil
+    var downloadSpeed: Double? = nil
+    var etaSeconds: Double? = nil
 
     var isTerminal: Bool { status == "done" || status == "failed" || status == "canceled" }
     var isActive: Bool { status == "queued" || status == "running" }

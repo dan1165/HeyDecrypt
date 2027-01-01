@@ -82,6 +82,23 @@ struct JobProgressView: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
+            if job.stage == "downloading" {
+                LabeledContent("File Size") {
+                    Text(fileSizeText(job))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                LabeledContent("Speed") {
+                    Text(speedText(job))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                LabeledContent("ETA") {
+                    Text(etaText(job))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
         } header: {
             Text(activeHeadline(job))
         } footer: {
@@ -96,6 +113,28 @@ struct JobProgressView: View {
                     .frame(maxWidth: .infinity)
             }
         }
+    }
+
+    private func fileSizeText(_ job: Job) -> String {
+        let downloaded = job.downloadedBytes ?? 0
+        if let total = job.totalBytes, total > 0 {
+            return "\(downloaded.byteCountText) of \(total.byteCountText)"
+        }
+        return downloaded.byteCountText
+    }
+
+    private func speedText(_ job: Job) -> String {
+        guard let speed = job.downloadSpeed, speed > 0 else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: Int64(speed), countStyle: .file) + "/s"
+    }
+
+    private func etaText(_ job: Job) -> String {
+        guard let seconds = job.etaSeconds, seconds.isFinite else { return "—" }
+        if seconds <= 0 { return "0 sec" }
+        let total = Int(seconds.rounded(.up))
+        if total < 60 { return "\(total) sec" }
+        if total < 3600 { return "\(total / 60)m \(total % 60)s" }
+        return "\(total / 3600)h \((total % 3600) / 60)m"
     }
 
     private func activeHeadline(_ job: Job) -> String {

@@ -43,7 +43,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: HeyDecrypt-unsigned-ipa
+          name: HeyDecrypt-ipa
           path: |
             dist/*.ipa
             dist/*.sha256

@@ -335,11 +335,33 @@ final class TestFlightManager: ObservableObject {
         do {
             let catalog = try await fetchCatalog(context: context, session: session, log: log)
             guard loginGeneration == generation else { return }
-            apps = catalog
+            let details = await TFAPI.allAppDetailsV3(for: catalog, session: session, log: log)
+            guard loginGeneration == generation else { return }
+            let enriched = catalog.map { app -> TFBetaApp in
+                let detail = details[app.id]
+                let detailVersion = detail?.shortVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+                let version = (app.latestVersion?.isEmpty == false ? app.latestVersion : detailVersion)
+                let size = detail?.fileSizeBytes ?? detail?.fileSizeUncompressedBytes ?? app.fileSizeBytes
+                let availability = detail?.availability ?? app.availability
+                return TFBetaApp(
+                    id: app.id,
+                    name: app.name,
+                    bundleID: app.bundleID,
+                    latestVersion: version,
+                    buildCount: app.buildCount,
+                    iconTemplate: app.iconTemplate,
+                    developerName: app.developerName,
+                    fileSizeBytes: size,
+                    availability: availability
+                )
+            }
+            apps = enriched
             lastCatalogRefresh = Date()
             saveSession()
-            Task { [weak self] in await self?.loadIcons(for: catalog) }
-            log("catalog refreshed, \(catalog.count) app(s)")
+            Task { [weak self] in await self?.loadIcons(for: enriched) }
+            let unavailable = enriched.filter { !$0.isDownloadable }.count
+            let sized = enriched.filter { ($0.fileSizeBytes ?? 0) > 0 }.count
+            log("catalog refreshed, \(enriched.count) app(s), \(sized) with size, \(unavailable) unavailable")
         } catch {
             guard loginGeneration == generation else { return }
             if case let TFError.http(status, _, _) = error, status == 401 || status == 403 {
@@ -371,10 +393,13 @@ final class TestFlightManager: ObservableObject {
     func download(
         app: TFBetaApp,
         isCancelled: @escaping @Sendable () -> Bool,
-        progress: @escaping @MainActor (Double, String) -> Void
+        progress: @escaping @MainActor (Double, Int64?, Int64?, String) -> Void
     ) async throws -> TestFlightDownloadResult {
         guard isLoggedIn, let context, let session else {
             throw TestFlightManagerError.notSignedIn
+        }
+        guard app.isDownloadable else {
+            throw TestFlightManagerError.noActiveBuild
         }
 
         let log = makeLogHandler()
@@ -399,8 +424,8 @@ final class TestFlightManager: ObservableObject {
             storefront: context.storefront,
             log: log
         )
-        let progressSink: @Sendable (Double, String) -> Void = { fraction, message in
-            Task { @MainActor in progress(fraction, message) }
+        let progressSink: @Sendable (Double, Int64?, Int64?, String) -> Void = { fraction, done, total, message in
+            Task { @MainActor in progress(fraction, done, total, message) }
         }
         do {
             return try await Self.performDownload(
@@ -423,8 +448,17 @@ final class TestFlightManager: ObservableObject {
                     buildID: buildID
                 ))
             }
+            if case let TFError.http(status, _, _) = error, status == 404 {
+                throw TestFlightManagerError.noActiveBuild
+            }
             throw error
         }
+    }
+
+    /// Converts low-level TestFlight errors into a concise English message for
+    /// the job banner and diagnostics.
+    func friendlyErrorMessage(for error: Error) -> String {
+        friendlyError(error)
     }
 
     /// Runs the CDN transfer, transport unwrap and SINF splice off the main actor.
@@ -437,7 +471,7 @@ final class TestFlightManager: ObservableObject {
         context: TFContext,
         session: TFSession,
         isCancelled: @escaping @Sendable () -> Bool,
-        progress: @escaping @Sendable (Double, String) -> Void,
+        progress: @escaping @Sendable (Double, Int64?, Int64?, String) -> Void,
         log: @escaping @Sendable (String) -> Void
     ) async throws -> TestFlightDownloadResult {
         let envelope = try TFDownload.envelope(
@@ -453,7 +487,7 @@ final class TestFlightManager: ObservableObject {
         let storefront = context.storefront
 
         do {
-            progress(0.05, "Downloading from TestFlight…")
+            progress(0.05, nil, nil, "Downloading from TestFlight…")
             let report = try await TFDownload.run(
                 bundle: bundle,
                 context: envelope,
@@ -471,12 +505,12 @@ final class TestFlightManager: ObservableObject {
                     }
                     guard total > 0 else { return }
                     let fraction = min(0.94, max(0.05, 0.05 + 0.89 * Double(done) / Double(total)))
-                    progress(fraction, "Downloading from TestFlight…")
+                    progress(fraction, done, total, "Downloading from TestFlight…")
                 },
                 stage: { stage in
                     if isCancelled() { handle.cancel() }
                     if stage == "verifying" {
-                        progress(0.96, "Verifying TestFlight build…")
+                        progress(0.96, nil, nil, "Verifying TestFlight build…")
                     }
                 },
                 refresh: {
@@ -515,7 +549,6 @@ final class TestFlightManager: ObservableObject {
 
     private func makeLogHandler() -> @Sendable (String) -> Void {
         { [weak self] line in
-            guard !Self.containsCJK(line) else { return }
             Task { @MainActor [weak self] in
                 self?.logHandler?(line)
             }
@@ -545,6 +578,7 @@ final class TestFlightManager: ObservableObject {
             switch tf {
             case let .http(status, _, _):
                 if status == 401 || status == 403 { return "Apple rejected the TestFlight sign-in. Check your Apple ID and password." }
+                if status == 404 { return "This TestFlight app has no active build available." }
                 if status == 429 { return "Apple rate-limited the request. Try again later." }
                 if (500...599).contains(status) { return "TestFlight is temporarily unavailable. Try again later." }
                 return "TestFlight request failed (HTTP \(status))."
@@ -573,6 +607,9 @@ final class TestFlightManager: ObservableObject {
                 break
             }
         }
+        if let managerError = error as? TestFlightManagerError {
+            return managerError.errorDescription ?? "TestFlight request failed. Try again."
+        }
         let raw = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.contains("-29004") {
             return "Apple rejected the TestFlight device identity. Try again later."
@@ -585,11 +622,13 @@ final class TestFlightManager: ObservableObject {
 enum TestFlightManagerError: LocalizedError {
     case notSignedIn
     case missingBundleID
+    case noActiveBuild
 
     var errorDescription: String? {
         switch self {
         case .notSignedIn: return "Sign in with your Apple ID first."
         case .missingBundleID: return "Could not find this TestFlight app's bundle ID."
+        case .noActiveBuild: return "This TestFlight app has no active build available. It may have expired or been removed."
         }
     }
 }

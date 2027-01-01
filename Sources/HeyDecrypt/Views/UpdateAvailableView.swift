@@ -27,9 +27,8 @@ struct UpdateAvailableView: View {
 
                 if !update.releaseNotes.isEmpty {
                     Section("What's New") {
-                        Text(update.releaseNotes)
-                            .font(.footnote)
-                            .textSelection(.enabled)
+                        MarkdownChangelogView(markdown: update.releaseNotes)
+                            .padding(.vertical, 4)
                     }
                 }
 
