@@ -25,7 +25,7 @@
           "date": "2027-01-02",
           "localizedDescription": "Fixed version picker hanging on apps with many releases, restored older version numbers, and sped up version metadata loading.",
           "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.3.1/HeyDecrypt-1.3.1-unsigned.ipa",
-          "size": 14223494,
+          "size": 14389117,
           "minOSVersion": "16.0"
         },
         {
