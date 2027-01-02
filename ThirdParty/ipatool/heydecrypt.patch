@@ -747,10 +747,35 @@ index 85650cc..346f824 100644
 +	return ring, nil
  }
 diff --git a/pkg/appstore/appstore_download.go b/pkg/appstore/appstore_download.go
-index f1c3886..319b2d7 100644
+index f1c3886..4f0abca 100644
 --- a/pkg/appstore/appstore_download.go
 +++ b/pkg/appstore/appstore_download.go
-@@ -278,6 +278,12 @@ func (t *appstore) downloadFile(ctx context.Context, src, dst string, progress *
+@@ -234,6 +234,9 @@ type downloadResult struct {
+ 
+ //nolint:nonamedreturns // Deferred close errors must propagate to callers.
+ func (t *appstore) downloadFile(ctx context.Context, src, dst string, progress *progressbar.ProgressBar) (err error) {
++	if DownloadCancelled() {
++		return ErrDownloadCancelled
++	}
+ 	req, err := t.httpClient.NewRequest("GET", src, nil)
+ 	if err != nil {
+ 		return fmt.Errorf("failed to create request: %w", err)
+@@ -242,9 +245,13 @@ func (t *appstore) downloadFile(ctx context.Context, src, dst string, progress *
+ 	if ctx == nil {
+ 		ctx = context.Background()
+ 	}
++	requestCtx, cancelRequest := context.WithCancel(ctx)
++	registerDownloadCancel(cancelRequest)
++	defer clearDownloadCancel(cancelRequest)
++	defer cancelRequest()
+ 
+ 	if req != nil {
+-		req = req.WithContext(ctx)
++		req = req.WithContext(requestCtx)
+ 	}
+ 
+ 	file, err := t.os.OpenFile(dst, os.O_CREATE|os.O_RDWR, 0644)
+@@ -278,6 +285,12 @@ func (t *appstore) downloadFile(ctx context.Context, src, dst string, progress *
  		return err
  	}
  
@@ -763,6 +788,49 @@ index f1c3886..319b2d7 100644
  	if complete {
  		return nil
  	}
+@@ -309,8 +322,11 @@ func (t *appstore) downloadFile(ctx context.Context, src, dst string, progress *
+ 		body = io.LimitReader(body, remaining)
+ 	}
+ 
+-	written, err := io.Copy(writer, body)
++	written, err := copyWithCancel(writer, body)
+ 	if err != nil {
++		if errors.Is(err, ErrDownloadCancelled) {
++			return ErrDownloadCancelled
++		}
+ 		return fmt.Errorf("failed to write file: %w", err)
+ 	}
+ 
+@@ -321,6 +337,29 @@ func (t *appstore) downloadFile(ctx context.Context, src, dst string, progress *
+ 	return nil
+ }
+ 
++func copyWithCancel(dst io.Writer, src io.Reader) (int64, error) {
++	buffer := make([]byte, 512*1024)
++	var written int64
++	for {
++		if DownloadCancelled() {
++			return written, ErrDownloadCancelled
++		}
++		n, readErr := src.Read(buffer)
++		if n > 0 {
++			if _, writeErr := dst.Write(buffer[:n]); writeErr != nil {
++				return written, writeErr
++			}
++			written += int64(n)
++		}
++		if readErr != nil {
++			if errors.Is(readErr, io.EOF) {
++				return written, nil
++			}
++			return written, readErr
++		}
++	}
++}
++
+ func fileName(app App, version string) string {
+ 	return packageFileName(app, version, "")
+ }
 diff --git a/pkg/appstore/appstore_owned_apps.go b/pkg/appstore/appstore_owned_apps.go
 index 33d5d1e..bdacdaf 100644
 --- a/pkg/appstore/appstore_owned_apps.go
@@ -776,6 +844,63 @@ index 33d5d1e..bdacdaf 100644
  
  	ownedAppsMediaKind       = 131072
  	ownedArcadeAppsMediaKind = 262144
+diff --git a/pkg/appstore/cancel.go b/pkg/appstore/cancel.go
+new file mode 100644
+index 0000000..ecdc016
+--- /dev/null
++++ b/pkg/appstore/cancel.go
+@@ -0,0 +1,51 @@
++package appstore
++
++import (
++	"context"
++	"errors"
++	"sync"
++	"sync/atomic"
++)
++
++var downloadCancelFlag atomic.Bool
++
++var (
++	downloadCancelMu   sync.Mutex
++	downloadCancelFunc context.CancelFunc
++)
++
++// ErrDownloadCancelled is returned when the active download is stopped so it
++// can be resumed later from the partial .tmp file using an HTTP Range request.
++var ErrDownloadCancelled = errors.New("download canceled")
++
++// SetDownloadCancelled marks the active package download as cancelled and
++// aborts any in-flight HTTP request immediately.
++func SetDownloadCancelled(value bool) {
++	downloadCancelFlag.Store(value)
++	if value {
++		downloadCancelMu.Lock()
++		cancel := downloadCancelFunc
++		downloadCancelMu.Unlock()
++		if cancel != nil {
++			cancel()
++		}
++	}
++}
++
++// DownloadCancelled reports whether the active package download was cancelled.
++func DownloadCancelled() bool {
++	return downloadCancelFlag.Load()
++}
++
++func registerDownloadCancel(cancel context.CancelFunc) {
++	downloadCancelMu.Lock()
++	downloadCancelFunc = cancel
++	downloadCancelMu.Unlock()
++}
++
++func clearDownloadCancel(cancel context.CancelFunc) {
++	downloadCancelMu.Lock()
++	downloadCancelFunc = nil
++	downloadCancelMu.Unlock()
++	_ = cancel
++}
 diff --git a/pkg/log/writer.go b/pkg/log/writer.go
 index 4b3ecb9..21bc584 100644
 --- a/pkg/log/writer.go
@@ -861,10 +986,10 @@ index 92ef904..460e2b1 100644
  	return m.macAddress, m.macAddressErr
 diff --git a/tools/heydecryptbridge/main.go b/tools/heydecryptbridge/main.go
 new file mode 100644
-index 0000000..a21f62e
+index 0000000..7564fe1
 --- /dev/null
 +++ b/tools/heydecryptbridge/main.go
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,77 @@
 +// HeyDecrypt iOS bridge: exposes ipatool's CLI as an in-process C function.
 +// Build with GOOS=ios GOARCH=arm64 CGO_ENABLED=1 and Unicorn interpreter lib.
 +package main
@@ -883,6 +1008,7 @@ index 0000000..a21f62e
 +	"unsafe"
 +
 +	"github.com/majd/ipatool/v2/cmd"
++	"github.com/majd/ipatool/v2/pkg/appstore"
 +)
 +
 +type bridgeRequest struct {
@@ -915,10 +1041,16 @@ index 0000000..a21f62e
 +		writeOutput(output, outputCap, `{"level":"error","error":"invalid bridge arguments","success":false}`+"\n")
 +		return 2
 +	}
++	appstore.SetDownloadCancelled(false)
 +	var buffer bytes.Buffer
 +	code := cmd.BridgeRun(args, &buffer)
 +	writeOutput(output, outputCap, buffer.String())
 +	return C.int32_t(code)
++}
++
++//export HeyDecryptCancel
++func HeyDecryptCancel() {
++	appstore.SetDownloadCancelled(true)
 +}
 +
 +func writeOutput(output *C.char, capacity C.int32_t, text string) {

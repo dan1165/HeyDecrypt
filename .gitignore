@@ -1,6 +1,10 @@
 # Build outputs
 /.build/
+/Widget/.build/
+/ShareExtension/.build/
 /Vendor/AppleAuth/.build/
+/Widget/.build/
+/ShareExtension/.build/
 /Vendor/AppleAuth/.swiftpm/
 /.bsp/
 /xtool/

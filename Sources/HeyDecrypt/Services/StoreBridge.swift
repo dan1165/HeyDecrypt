@@ -9,6 +9,7 @@ final class StoreBridge: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.heydecrypt.store-engine", qos: .userInitiated)
     private let keychainPassphrase = "heydecrypt-local-ipatool-v1"
     private let outputCapacity = 8 << 20
+    private var outputBuffer: [CChar]
 
     /// A writable home for the Go engine. On recent iOS the app data container
     /// root rejects newly-created top-level entries such as `.ipatool` with
@@ -25,6 +26,7 @@ final class StoreBridge: @unchecked Sendable {
     }()
 
     private init() {
+        outputBuffer = [CChar](repeating: 0, count: 8 << 20)
         let home = Self.engineHomeURL
         try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         setenv("HOME", home.path, 1)
@@ -71,11 +73,12 @@ final class StoreBridge: @unchecked Sendable {
         guard let jsonData = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: jsonData, encoding: .utf8) else {
             return RawResult(code: 2, output: "")
         }
-        var buffer = [CChar](repeating: 0, count: outputCapacity)
-        let code = json.withCString { pointer in
-            HeyDecryptRun(UnsafeMutablePointer(mutating: pointer), &buffer, Int32(buffer.count))
+        let code: Int32 = outputBuffer.withUnsafeMutableBufferPointer { buffer in
+            json.withCString { pointer in
+                HeyDecryptRun(UnsafeMutablePointer(mutating: pointer), buffer.baseAddress, Int32(buffer.count))
+            }
         }
-        return RawResult(code: code, output: String(cString: buffer))
+        return RawResult(code: code, output: String(cString: outputBuffer))
     }
 
     func run(_ extraArgs: [String]) async -> RawResult {
@@ -344,13 +347,20 @@ final class StoreBridge: @unchecked Sendable {
     }
 
     @discardableResult
+    /// Requests cancellation of the active embedded-engine download. Partial data
+    /// stays in `.tmp` so a later download call can resume with an HTTP Range request.
+    nonisolated func cancelActiveDownload() {
+        HeyDecryptCancel()
+    }
+
     func download(appID: Int64?, bundleID: String?, externalVersionID: String? = nil, outputURL: URL) async throws -> URL {
         var args = ["download", "--platform=iphone", "--purchase", "--output=\(outputURL.path)"]
-        if let bundleID, !bundleID.isEmpty {
-            args.append("--bundle-identifier=\(bundleID)")
-        }
         if let appID, appID != 0 {
+            // The numeric App Store ID is enough; passing a bundle ID makes
+            // ipatool perform an extra lookup request before downloading.
             args.append("--app-id=\(appID)")
+        } else if let bundleID, !bundleID.isEmpty {
+            args.append("--bundle-identifier=\(bundleID)")
         }
         if let externalVersionID, !externalVersionID.isEmpty {
             args.append("--external-version-id=\(externalVersionID)")

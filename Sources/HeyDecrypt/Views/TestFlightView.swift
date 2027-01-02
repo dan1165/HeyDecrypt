@@ -208,7 +208,10 @@ struct TestFlightView: View {
         let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             await testFlight.login(email: trimmed, password: password)
-            if testFlight.isLoggedIn { password = "" }
+            if testFlight.isLoggedIn {
+                password = ""
+                model.resumeQueueIfPossible()
+            }
         }
     }
 

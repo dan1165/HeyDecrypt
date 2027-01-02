@@ -48,6 +48,76 @@ fail() { echo "IPA verification failed: $1" >&2; exit 1; }
 [[ ! -e "$APP/SC_Info" ]] || fail "SC_Info must not be shipped"
 [[ ! -e "$APP/iTunesMetadata.plist" ]] || fail "iTunesMetadata.plist must not be shipped"
 
+echo "==> Building Live Activity widget extension"
+WIDGET_BIN="$("$ROOT/scripts/build_widget.sh" release)"
+WIDGET_DIR="$APP/PlugIns/HeyDecryptWidget.appex"
+mkdir -p "$WIDGET_DIR"
+cp "$WIDGET_BIN" "$WIDGET_DIR/HeyDecryptWidget"
+chmod 755 "$WIDGET_DIR/HeyDecryptWidget"
+python3 - "$APP/Info.plist" "$WIDGET_DIR/Info.plist" <<'WIDGETPLIST'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as handle:
+    app = plistlib.load(handle)
+widget = {
+    "CFBundleDevelopmentRegion": "en",
+    "CFBundleDisplayName": "HeyDecrypt",
+    "CFBundleExecutable": "HeyDecryptWidget",
+    "CFBundleIdentifier": "com.dan1165.heydecrypt.widget",
+    "CFBundleInfoDictionaryVersion": "6.0",
+    "CFBundleName": "HeyDecryptWidget",
+    "CFBundlePackageType": "XPC!",
+    "CFBundleShortVersionString": app.get("CFBundleShortVersionString", "1.0.0"),
+    "CFBundleVersion": app.get("CFBundleVersion", "1"),
+    "CFBundleSupportedPlatforms": ["iPhoneOS"],
+    "MinimumOSVersion": "16.0",
+    "NSExtension": {
+        "NSExtensionPointIdentifier": "com.apple.widgetkit-extension",
+    },
+}
+with open(sys.argv[2], "wb") as handle:
+    plistlib.dump(widget, handle)
+WIDGETPLIST
+
+echo "==> Building Share Extension"
+SHARE_BIN="$("$ROOT/scripts/build_share.sh" release)"
+SHARE_DIR="$APP/PlugIns/HeyDecryptShare.appex"
+mkdir -p "$SHARE_DIR"
+cp "$SHARE_BIN" "$SHARE_DIR/HeyDecryptShare"
+chmod 755 "$SHARE_DIR/HeyDecryptShare"
+python3 - "$APP/Info.plist" "$SHARE_DIR/Info.plist" <<'SHAREPLIST'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as handle:
+    app = plistlib.load(handle)
+share = {
+    "CFBundleDevelopmentRegion": "en",
+    "CFBundleDisplayName": "HeyDecrypt",
+    "CFBundleExecutable": "HeyDecryptShare",
+    "CFBundleIdentifier": "com.dan1165.heydecrypt.share",
+    "CFBundleInfoDictionaryVersion": "6.0",
+    "CFBundleName": "HeyDecryptShare",
+    "CFBundlePackageType": "XPC!",
+    "CFBundleShortVersionString": app.get("CFBundleShortVersionString", "1.0.0"),
+    "CFBundleVersion": app.get("CFBundleVersion", "1"),
+    "CFBundleSupportedPlatforms": ["iPhoneOS"],
+    "MinimumOSVersion": "16.0",
+    "NSExtension": {
+        "NSExtensionPointIdentifier": "com.apple.share-services",
+        "NSExtensionPrincipalClass": "ShareViewController",
+        "NSExtensionAttributes": {
+            "NSExtensionActivationRule": {
+                "NSExtensionActivationSupportsFileWithMaxCount": 1,
+            },
+        },
+    },
+}
+with open(sys.argv[2], "wb") as handle:
+    plistlib.dump(share, handle)
+SHAREPLIST
+
 find "$APP" -name '.DS_Store' -delete 2>/dev/null || true
 
 mkdir -p "$ROOT/dist" "$ROOT/build"

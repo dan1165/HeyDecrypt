@@ -1,3 +1,16 @@
+## 1.3.0
+
+- Fixed App Store sign-in returning to the login screen after a successful sign-in.
+- Added background job completion notifications, sent only while the app is in the background.
+- Added Live Activities on iOS 16.1+ with Lock Screen and Dynamic Island progress.
+- Added Share Sheet import for IPA files.
+- Added persistent jobs and a Paused & Queued Jobs section; interrupted jobs no longer resume automatically.
+- Added pause and resume controls for active jobs, with resumable App Store downloads.
+- Added Wi-Fi Transfer for decrypted IPAs in Files.
+- Improved import safety and persistence for picked and shared IPAs.
+- Improved download speed and faster engine start, cancel, and pause handling.
+- Added widget and share extension targets to the IPA build.
+
 ## 1.2.0
 
 - Added live download size, speed, ETA and progress for App Store and TestFlight jobs.

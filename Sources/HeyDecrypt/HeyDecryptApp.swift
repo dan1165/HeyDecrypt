@@ -12,10 +12,15 @@ struct HeyDecryptApp: App {
                 .environmentObject(model)
                 .environmentObject(appUpdate)
                 .environmentObject(model.testFlight)
+                .environmentObject(model.backgroundJobs)
                 .onChange(of: scenePhase) { phase in
+                    model.scenePhaseChanged(phase)
                     if phase == .active {
                         Task { await model.refresh() }
                     }
+                }
+                .onOpenURL { _ in
+                    model.scanSharedInbox()
                 }
         }
     }

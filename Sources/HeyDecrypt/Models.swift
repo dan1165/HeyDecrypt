@@ -208,9 +208,17 @@ struct Job: Codable, Equatable, Identifiable {
     var totalBytes: Int64? = nil
     var downloadSpeed: Double? = nil
     var etaSeconds: Double? = nil
+    var queueOrder: Int? = nil
+    var externalVersionID: String? = nil
+    var versionLabel: String? = nil
+    var sourcePath: String? = nil
+    var storeApp: StoreApp? = nil
+    var testFlightApp: TFBetaApp? = nil
 
     var isTerminal: Bool { status == "done" || status == "failed" || status == "canceled" }
     var isActive: Bool { status == "queued" || status == "running" }
+    var isPaused: Bool { status == "paused" }
+    var isQueued: Bool { status == "queued" }
     var isDone: Bool { status == "done" }
     var isFailed: Bool { status == "failed" }
     var isCanceled: Bool { status == "canceled" }

@@ -3,6 +3,7 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject private var model: AppModel
     @State private var itemToDelete: LibraryItem?
+    @State private var wifiItem: LibraryItem?
 
     var body: some View {
         List {
@@ -21,6 +22,8 @@ struct LibraryView: View {
                     ForEach(model.library) { item in
                         LibraryFileRow(item: item, showExportActions: true, onDelete: {
                             itemToDelete = item
+                        }, onWiFiTransfer: {
+                            wifiItem = item
                         })
                     }
                 } footer: {
@@ -42,6 +45,9 @@ struct LibraryView: View {
         }
         .task {
             await MainActor.run { model.refreshLibrary() }
+        }
+        .sheet(item: $wifiItem) { item in
+            WiFiTransferView(item: item)
         }
         .alert("Delete IPA?", isPresented: Binding(
             get: { itemToDelete != nil },
@@ -66,6 +72,7 @@ struct LibraryFileRow: View {
     let item: LibraryItem
     var showExportActions: Bool = true
     var onDelete: (() -> Void)? = nil
+    var onWiFiTransfer: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -93,6 +100,11 @@ struct LibraryFileRow: View {
                         model.requestExport(item)
                     } label: {
                         Label("Save to Files", systemImage: "folder.badge.plus")
+                    }
+                    if let onWiFiTransfer {
+                        Button(action: onWiFiTransfer) {
+                            Label("Wi-Fi Transfer", systemImage: "wifi")
+                        }
                     }
                     if let onDelete {
                         Divider()
@@ -132,6 +144,11 @@ struct LibraryFileRow: View {
                     model.requestExport(item)
                 } label: {
                     Label("Save to Files", systemImage: "folder.badge.plus")
+                }
+                if let onWiFiTransfer {
+                    Button(action: onWiFiTransfer) {
+                        Label("Wi-Fi Transfer", systemImage: "wifi")
+                    }
                 }
                 if let onDelete {
                     Button(role: .destructive, action: onDelete) {

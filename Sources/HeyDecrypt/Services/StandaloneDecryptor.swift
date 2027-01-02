@@ -64,6 +64,17 @@ private let coreLogTrampoline: @convention(c) (UnsafeMutableRawPointer?, UnsafeP
     box.handler(String(cString: message))
 }
 
+private final class CancelCallbackBox {
+    let isCancelled: () -> Bool
+    init(_ isCancelled: @escaping () -> Bool) { self.isCancelled = isCancelled }
+}
+
+private let coreCancelTrampoline: @convention(c) (UnsafeMutableRawPointer?) -> Int32 = { ctx in
+    guard let ctx else { return 0 }
+    let box = Unmanaged<CancelCallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+    return box.isCancelled() ? 1 : 0
+}
+
 enum StandaloneDecryptor {
     private static let activeLock = NSLock()
     private static var activeCount = 0
@@ -91,8 +102,12 @@ enum StandaloneDecryptor {
         guard !busy else { return }
         let manager = FileManager.default
         guard let items = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
-        for item in items where item.lastPathComponent.hasPrefix("HeyDecrypt-") {
-            try? manager.removeItem(at: item)
+        for item in items {
+            let name = item.lastPathComponent
+            // Keep resumable HeyDecryptJob-* work folders for the persisted queue.
+            if name.hasPrefix("HeyDecrypt-fpwork-") || name.hasPrefix("HeyDecrypt-dl-") {
+                try? manager.removeItem(at: item)
+            }
         }
     }
 
@@ -217,11 +232,13 @@ enum StandaloneDecryptor {
                     if !trimmed.isEmpty { attemptLines.append(trimmed) }
                 }
                 var stats = fp_file_stats_t()
-                let status: Int32 = withExtendedLifetime(box) {
+                let cancelBox = CancelCallbackBox(isCancelled)
+                let status: Int32 = withExtendedLifetime((box, cancelBox)) {
                     let ctx = Unmanaged.passUnretained(box).toOpaque()
+                    let cancelCtx = Unmanaged.passUnretained(cancelBox).toOpaque()
                     return url.path.withCString { input in
                         scratch.path.withCString { output in
-                            fp_decrypt_file_ex(input, output, coreLogTrampoline, ctx, &stats)
+                            fp_decrypt_file_ex_cancel(input, output, coreLogTrampoline, ctx, &stats, coreCancelTrampoline, cancelCtx)
                         }
                     }
                 }
@@ -299,7 +316,7 @@ enum StandaloneDecryptor {
         let temporary = outputDirectory.appendingPathComponent(".\(outputName).tmp")
         try? manager.removeItem(at: temporary)
         do {
-            try pack(directory: work, to: temporary)
+            try pack(directory: work, to: temporary, isCancelled: isCancelled)
         } catch {
             try? manager.removeItem(at: temporary)
             throw DecryptFailure.packFailed(error.localizedDescription)
@@ -479,7 +496,7 @@ enum StandaloneDecryptor {
 
     // MARK: - Packing
 
-    private static func pack(directory: URL, to output: URL) throws {
+    private static func pack(directory: URL, to output: URL, isCancelled: () -> Bool) throws {
         let manager = FileManager.default
         try? manager.removeItem(at: output)
         let archive = try Archive(url: output, accessMode: .create)
@@ -493,6 +510,7 @@ enum StandaloneDecryptor {
         let basePath = directory.resolvingSymlinksInPath().standardizedFileURL.path
         let basePrefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
         for case let url as URL in walker {
+            if isCancelled() { throw DecryptFailure.cancelled }
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             if values?.isSymbolicLink == true {
                 walker.skipDescendants()

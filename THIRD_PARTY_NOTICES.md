@@ -46,6 +46,14 @@ HeyDecrypt is licensed **GPL-3.0-or-later** (`LICENSE`). It builds on the follow
 
 - Upstream: https://github.com/donato-fiore/TrollDecrypt — the original inspiration for this project. No code is used; HeyDecrypt replaces its TrollStore injection approach with the on-device pipeline above.
 
+## IPA-Decrypt (Re13orn)
+
+- Upstream: https://github.com/Re13orn/IPA-Decrypt (GPL-3.0)
+- Design references:
+  - `Sources/HeyDecrypt/Services/LANShareServer.swift` and `Views/WiFiTransferView.swift` adapt the single-file Wi-Fi transfer pattern (random per-session URL, GET/HEAD only, transfer stops when the screen closes).
+  - `Sources/HeyDecrypt/Services/ImportFileStore.swift` follows the coordinated, regular-file-only import copy pattern so queued/paused IPA imports survive temporary file cleanup.
+- License: GPL-3.0, compatible with this project's GPL-3.0-or-later.
+
 ## Apple components
 
 The embedded ipatool engine downloads Apple's StoreAgent/runtime files from Apple's servers on first use and verifies them against ipatool's pinned hashes. No Apple binaries are included in this repository or in the built IPA. hotd0g communicates with system daemons already present on iOS. HeyDecrypt is not affiliated with Apple.

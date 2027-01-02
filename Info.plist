@@ -4,10 +4,25 @@
 <dict>
 	<key>CFBundleDisplayName</key>
 	<string>HeyDecrypt</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.dan1165.heydecrypt</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>heydecrypt</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleShortVersionString</key>
-	<string>1.2.0</string>
+	<string>1.3.0</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>4</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Shares decrypted IPA files with a browser on your local Wi-Fi network.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

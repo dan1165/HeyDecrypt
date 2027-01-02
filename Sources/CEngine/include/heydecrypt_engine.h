@@ -88,6 +88,7 @@ extern "C" {
 #endif
 
 extern int32_t HeyDecryptRun(char* argsJSON, char* output, int32_t outputCap);
+extern void HeyDecryptCancel(void);
 
 #ifdef __cplusplus
 }

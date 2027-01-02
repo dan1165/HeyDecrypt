@@ -17,6 +17,9 @@ struct HomeView: View {
             if let job = model.activeJob, job.isActive {
                 activeJobSection(job)
             }
+            if !model.pendingQueueJobs.isEmpty {
+                queueSection
+            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("HeyDecrypt")
@@ -71,6 +74,54 @@ struct HomeView: View {
         }
     }
 
+    // MARK: - Queue
+
+    private var queueSection: some View {
+        Section {
+            ForEach(model.pendingQueueJobs) { job in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(job.title)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(job.isPaused ? "Paused" : "Queued")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if job.isPaused, let message = job.message, !message.isEmpty {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    HStack(spacing: 12) {
+                        if job.isPaused {
+                            Button {
+                                model.resumeJob(job.id)
+                            } label: {
+                                Label("Resume", systemImage: "play.circle")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        Button(role: .destructive) {
+                            model.cancelQueuedJob(job.id)
+                        } label: {
+                            Label("Remove", systemImage: "xmark.circle")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("Paused & Queued Jobs (\(model.pendingQueueJobs.count))")
+        } footer: {
+            Text("Jobs interrupted by closing the app are paused here. Tap Resume to continue from saved progress.")
+        }
+    }
+
     // MARK: - Active job
 
     private func activeJobSection(_ job: Job) -> some View {
@@ -91,6 +142,13 @@ struct HomeView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
+                Button {
+                    model.pauseActiveJob()
+                } label: {
+                    Label("Pause Job", systemImage: "pause.circle")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         } header: {
             Text("In Progress")

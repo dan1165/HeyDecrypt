@@ -4,6 +4,7 @@ import UIKit
 struct SetupView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var appUpdate: AppUpdateManager
+    @EnvironmentObject private var backgroundJobs: BackgroundJobManager
     @State private var showResetConfirmation = false
 
     var body: some View {
@@ -11,6 +12,7 @@ struct SetupView: View {
             stagingSection
             accountSection
             updatesSection
+            backgroundSection
             aboutSection
             maintenanceSection
             creditsSection
@@ -157,6 +159,47 @@ struct SetupView: View {
             Text("App Update")
         } footer: {
             Text("Checks GitHub for updates at launch.")
+        }
+    }
+
+    // MARK: - Background Jobs
+
+    private var backgroundSection: some View {
+        Section {
+            Toggle("Notify When Job Finishes", isOn: $backgroundJobs.notifyOnFinish)
+                .onChange(of: backgroundJobs.notifyOnFinish) { enabled in
+                    if enabled {
+                        Task { await backgroundJobs.requestNotificationAuthorizationIfNeeded() }
+                    }
+                }
+
+            if backgroundJobs.supportsLiveActivities {
+                Toggle("Live Activities", isOn: $backgroundJobs.liveActivitiesEnabled)
+                    .disabled(!backgroundJobs.liveActivitiesAvailable)
+                if !backgroundJobs.liveActivitiesAvailable {
+                    Text("Live Activities are disabled in iOS Settings.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if backgroundJobs.notifyOnFinish, backgroundJobs.notificationStatus == .denied {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label("Open Notification Settings", systemImage: "bell.badge")
+                }
+            }
+        } header: {
+            Text("Background Jobs")
+        } footer: {
+            if backgroundJobs.supportsLiveActivities {
+                Text("Live Activities show progress on the Lock Screen and Dynamic Island while HeyDecrypt runs in the background. Completion notifications are only sent when the app is in the background. Long jobs may pause if iOS ends background time.")
+            } else {
+                Text("This iPhone uses background completion notifications; Live Activities require iOS 16.1 or later. Notifications are only sent when the app is in the background. Long jobs may pause if iOS ends background time.")
+            }
         }
     }
 

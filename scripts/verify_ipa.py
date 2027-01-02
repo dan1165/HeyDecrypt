@@ -40,10 +40,16 @@ def main() -> None:
 
         names = set(zf.namelist())
         app = "Payload/HeyDecrypt.app/"
+        widget = app + "PlugIns/HeyDecryptWidget.appex/"
+        share = app + "PlugIns/HeyDecryptShare.appex/"
         required = [
             app + "HeyDecrypt",
             app + "Info.plist",
             app + "AppIcon.png",
+            widget + "HeyDecryptWidget",
+            widget + "Info.plist",
+            share + "HeyDecryptShare",
+            share + "Info.plist",
         ]
         for item in required:
             if item not in names:
@@ -59,6 +65,20 @@ def main() -> None:
                 fail(f"build artefact found in IPA: {name}")
 
         info = plistlib.loads(zf.read(app + "Info.plist"))
+        if info.get("NSSupportsLiveActivities") is not True:
+            fail("NSSupportsLiveActivities must be enabled")
+        widget_info = plistlib.loads(zf.read(widget + "Info.plist"))
+        ext = widget_info.get("NSExtension", {})
+        if ext.get("NSExtensionPointIdentifier") != "com.apple.widgetkit-extension":
+            fail("widget extension point identifier is missing")
+        if widget_info.get("CFBundleShortVersionString") != info.get("CFBundleShortVersionString"):
+            fail("widget version does not match app version")
+        share_info = plistlib.loads(zf.read(share + "Info.plist"))
+        share_ext = share_info.get("NSExtension", {})
+        if share_ext.get("NSExtensionPointIdentifier") != "com.apple.share-services":
+            fail("share extension point identifier is missing")
+        if share_info.get("CFBundleShortVersionString") != info.get("CFBundleShortVersionString"):
+            fail("share extension version does not match app version")
         checks = {
             "CFBundleIdentifier": "com.dan1165.heydecrypt",
             "CFBundleExecutable": "HeyDecrypt",

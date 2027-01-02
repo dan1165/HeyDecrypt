@@ -78,12 +78,23 @@ final class AppModel: ObservableObject {
     @Published var errorBanner: String?
 
     let testFlight = TestFlightManager()
+    let backgroundJobs = BackgroundJobManager()
     private let bridge = StoreBridge.shared
     private var searchGeneration = 0
     private var ownedAppsGeneration = 0
+    private var accountGeneration = 0
+    private var isAuthenticating = false
     private var didBootstrap = false
     private var cancelFlags: [String: CancelFlag] = [:]
     private var activeTask: Task<Void, Never>?
+    private var pauseRequested: Set<String> = []
+    private var nextQueueOrder = 1
+    private var jobsSaveTask: Task<Void, Never>?
+
+    private struct PersistedJobsFile: Codable {
+        let jobs: [Job]
+        let nextQueueOrder: Int?
+    }
 
     private struct DownloadTracker {
         var lastBytes: Int64 = 0
@@ -146,6 +157,19 @@ final class AppModel: ObservableObject {
         testFlight.logHandler = { [weak self] line in
             self?.appendDiagnostic("[TestFlight] \(line)")
         }
+        backgroundJobs.log = { [weak self] line in
+            self?.appendDiagnostic("[Background] \(line)")
+        }
+        loadPersistedJobs()
+    }
+
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        backgroundJobs.scenePhaseChanged(phase)
+        if phase == .background {
+            saveJobsNow()
+        } else if phase == .active {
+            scanSharedInbox()
+        }
     }
 
     // MARK: - Lifecycle
@@ -171,12 +195,50 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             await self?.testFlight.warmUp()
         }
+        scanSharedInbox()
+    }
+
+    func scanSharedInbox() {
+        guard staging?.available == true, let inbox = SharedInbox.inboxURL() else { return }
+        let manager = FileManager.default
+        guard let entries = try? manager.contentsOfDirectory(
+            at: inbox,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for entry in entries {
+            let isDirectory = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            let files = isDirectory
+                ? ((try? manager.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
+                : [entry]
+            for file in files where file.pathExtension.lowercased() == "ipa" {
+                try? manager.createDirectory(at: ImportFileStore.importsDirectory, withIntermediateDirectories: true)
+                var destination = ImportFileStore.importsDirectory.appendingPathComponent(file.lastPathComponent)
+                if manager.fileExists(atPath: destination.path) {
+                    let base = file.deletingPathExtension().lastPathComponent
+                    destination = ImportFileStore.importsDirectory.appendingPathComponent("\(base)-\(UUID().uuidString.prefix(8)).ipa")
+                }
+                do {
+                    try manager.moveItem(at: file, to: destination)
+                    appendDiagnostic("Received shared IPA: \(destination.lastPathComponent)")
+                    Task { [weak self] in await self?.importIPA(from: destination) }
+                } catch {
+                    appendDiagnostic("Shared IPA import failed: \(error.localizedDescription)")
+                }
+            }
+            if isDirectory { try? manager.removeItem(at: entry) }
+        }
     }
 
     func refresh() async {
         refreshLibrary()
         guard !isProcessingJob else { return }
         await refreshAccount()
+        startNextQueuedJobIfNeeded()
+    }
+
+    func resumeQueueIfPossible() {
+        startNextQueuedJobIfNeeded()
     }
 
     func resolveStaging() async {
@@ -198,26 +260,35 @@ final class AppModel: ObservableObject {
     // MARK: - Apple ID
 
     func refreshAccount() async {
+        // A sign-in request owns the account state while it is in flight.
+        guard !isAuthenticating else { return }
+        let generation = accountGeneration
         do {
             let refreshed = try await bridge.accountInfo()
+            guard generation == accountGeneration, !isAuthenticating else { return }
             if account.signedIn && (!refreshed.signedIn || account.email != refreshed.email) {
+                appendDiagnostic(refreshed.signedIn ? "Account refresh: Apple ID changed" : "Account refresh: session is no longer signed in")
                 clearOwnedApps()
             }
             account = refreshed
         } catch {
+            guard generation == accountGeneration, !isAuthenticating else { return }
             appendDiagnostic("Account check failed: \(error.heyDisplayMessage)")
-            if account.signedIn {
-                account = .signedOut
-                clearOwnedApps()
-            }
+            // Keep a successfully signed-in account on transient engine/network
+            // failures instead of dropping the user back to the login screen.
         }
     }
 
     func login(email: String, password: String, code: String?) async throws -> AuthResult {
+        isAuthenticating = true
+        accountGeneration += 1
+        let generation = accountGeneration
+        defer { isAuthenticating = false }
         do {
             let result = try await bridge.login(email: email, password: password, code: code)
             if result.isAuthenticated, let account = result.account {
                 clearOwnedApps()
+                guard generation == accountGeneration else { return result }
                 self.account = account
                 appendDiagnostic("Signed in as \(account.email ?? "Apple ID")")
                 loadCachedOwnedApps()
@@ -227,6 +298,7 @@ final class AppModel: ObservableObject {
                 Task { [weak self] in
                     await self?.loadChart(force: false)
                 }
+                startNextQueuedJobIfNeeded()
             } else if result.requiresTwoFactor {
                 appendDiagnostic("Apple ID sign-in requires a 2FA code")
             }
@@ -241,6 +313,7 @@ final class AppModel: ObservableObject {
     }
 
     func logoutAppleID() async {
+        accountGeneration += 1
         do {
             try await bridge.logout()
             account = .signedOut
@@ -687,11 +760,246 @@ final class AppModel: ObservableObject {
         account.signedIn && stagingAvailable && !isProcessingJob
     }
 
-    func beginTestFlightJob(_ app: TFBetaApp) {
-        guard !isProcessingJob else {
-            errorBanner = "Wait for the current job to finish."
-            return
+    var pendingQueueJobs: [Job] {
+        jobs.filter { $0.status == "queued" || $0.status == "paused" }
+            .sorted {
+                ($0.queueOrder ?? Int.max) < ($1.queueOrder ?? Int.max)
+            }
+    }
+
+    private func allocateQueueOrder() -> Int {
+        defer { nextQueueOrder += 1 }
+        return nextQueueOrder
+    }
+
+    private var jobsFileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("HeyDecryptJobs.json")
+    }
+
+    private func loadPersistedJobs() {
+        guard let data = try? Data(contentsOf: jobsFileURL),
+              let file = try? JSONDecoder().decode(PersistedJobsFile.self, from: data) else { return }
+        var loaded = file.jobs
+        nextQueueOrder = max(file.nextQueueOrder ?? 1, (loaded.compactMap(\.queueOrder).max() ?? 0) + 1)
+        for index in loaded.indices {
+            if loaded[index].status == "running" || loaded[index].status == "queued" {
+                loaded[index].status = "paused"
+                loaded[index].downloadSpeed = nil
+                loaded[index].etaSeconds = nil
+                loaded[index].message = "Interrupted — tap Resume to continue."
+            }
+            if loaded[index].status == "paused", loaded[index].queueOrder == nil {
+                loaded[index].queueOrder = nextQueueOrder
+                nextQueueOrder += 1
+            }
         }
+        jobs = loaded
+        pruneJobs()
+        if !jobs.isEmpty {
+            appendDiagnostic("Restored \(jobs.count) job(s) from storage")
+        }
+    }
+
+    private func saveJobsNow() {
+        jobsSaveTask?.cancel()
+        jobsSaveTask = nil
+        let directory = jobsFileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = PersistedJobsFile(jobs: jobs, nextQueueOrder: nextQueueOrder)
+        if let data = try? JSONEncoder().encode(file) {
+            try? data.write(to: jobsFileURL, options: .atomic)
+        }
+    }
+
+    private func scheduleJobsSave() {
+        jobsSaveTask?.cancel()
+        jobsSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveJobsNow()
+        }
+    }
+
+    private func pruneJobs() {
+        var kept: [Job] = []
+        var terminalCount = 0
+        for job in jobs {
+            if job.isTerminal {
+                if terminalCount < 30 {
+                    kept.append(job)
+                    terminalCount += 1
+                }
+            } else {
+                kept.append(job)
+            }
+        }
+        jobs = kept
+    }
+
+    private func startNextQueuedJobIfNeeded() {
+        guard !isProcessingJob, activeTask == nil else { return }
+        guard let root = staging?.rootURL, staging?.available == true else { return }
+        let queue = jobs.filter { $0.status == "queued" }
+            .sorted { ($0.queueOrder ?? Int.max) < ($1.queueOrder ?? Int.max) }
+        for job in queue {
+            switch job.type {
+            case "appstore":
+                guard account.signedIn else {
+                    update(job.id) { $0.message = "Sign in to your Apple ID to continue." }
+                    continue
+                }
+                guard let app = job.storeApp else {
+                    failQueuedJob(job.id, message: "This queued App Store job is missing app metadata.")
+                    continue
+                }
+                startAppStoreJob(job, app: app, externalVersionID: job.externalVersionID, title: job.title, stagingRoot: root)
+                return
+            case "testflight":
+                guard testFlight.isLoggedIn else {
+                    update(job.id) { $0.message = "Sign in to TestFlight to continue." }
+                    continue
+                }
+                guard let app = job.testFlightApp else {
+                    failQueuedJob(job.id, message: "This queued TestFlight job is missing app metadata.")
+                    continue
+                }
+                startTestFlightJob(job, app: app, title: job.title, stagingRoot: root)
+                return
+            case "import":
+                startImportJob(job, title: job.title, stagingRoot: root)
+                return
+            default:
+                failQueuedJob(job.id, message: "Unknown job type.")
+            }
+        }
+    }
+
+    private func failQueuedJob(_ jobID: String, message: String) {
+        update(jobID) { job in
+            job.status = "failed"
+            job.stage = "failed"
+            job.message = message
+            job.error = APIError(code: "queue_error", message: message, hint: nil)
+        }
+        appendDiagnostic("Queued job \(jobID) failed: \(message)")
+    }
+
+    private func startAppStoreJob(_ job: Job, app: StoreApp, externalVersionID: String?, title: String, stagingRoot: URL) {
+        pauseRequested.remove(job.id)
+        let flag = CancelFlag()
+        cancelFlags[job.id] = flag
+        completedByJobID.removeValue(forKey: job.id)
+        activeJobID = job.id
+        isProcessingJob = true
+        if let current = jobs.first(where: { $0.id == job.id }) {
+            backgroundJobs.jobDidStart(current)
+        }
+        appendDiagnostic("Job \(job.id) started: \(title) [\(app.id)] bundle=\(app.bundleID.isEmpty ? "-" : app.bundleID)\(externalVersionID.map { " externalVersion=\($0)" } ?? "")")
+        saveJobsNow()
+        activeTask = Task { [weak self] in
+            await self?.runAppStoreJob(jobID: job.id, app: app, externalVersionID: externalVersionID, title: title, stagingRoot: stagingRoot, flag: flag)
+        }
+    }
+
+    private func startTestFlightJob(_ job: Job, app: TFBetaApp, title: String, stagingRoot: URL) {
+        pauseRequested.remove(job.id)
+        let flag = CancelFlag()
+        cancelFlags[job.id] = flag
+        completedByJobID.removeValue(forKey: job.id)
+        activeJobID = job.id
+        isProcessingJob = true
+        if let current = jobs.first(where: { $0.id == job.id }) {
+            backgroundJobs.jobDidStart(current)
+        }
+        appendDiagnostic("TestFlight job \(job.id) started: \(title) [\(app.id)] bundle=\(app.bundleID.isEmpty ? "-" : app.bundleID) build=\(app.latestVersion ?? "-")")
+        saveJobsNow()
+        activeTask = Task { [weak self] in
+            await self?.runTestFlightJob(jobID: job.id, app: app, title: title, stagingRoot: stagingRoot, flag: flag)
+        }
+    }
+
+    private func startImportJob(_ job: Job, title: String, stagingRoot: URL) {
+        pauseRequested.remove(job.id)
+        let flag = CancelFlag()
+        cancelFlags[job.id] = flag
+        completedByJobID.removeValue(forKey: job.id)
+        activeJobID = job.id
+        isProcessingJob = true
+        if let current = jobs.first(where: { $0.id == job.id }) {
+            backgroundJobs.jobDidStart(current)
+        }
+        appendDiagnostic("Import job \(job.id) started: \(title).ipa")
+        saveJobsNow()
+        let sourceURL = job.sourcePath.map { URL(fileURLWithPath: $0) }
+        activeTask = Task { [weak self] in
+            await self?.runImportJob(jobID: job.id, sourceURL: sourceURL, title: title, stagingRoot: stagingRoot, flag: flag)
+        }
+    }
+
+    private func markJobPaused(_ jobID: String) {
+        pauseRequested.remove(jobID)
+        activeJobID = nil
+        update(jobID) { job in
+            job.status = "paused"
+            job.downloadSpeed = nil
+            job.etaSeconds = nil
+            job.message = "Paused."
+        }
+        if let job = jobs.first(where: { $0.id == jobID }) {
+            backgroundJobs.jobDidPause(job)
+        }
+        appendDiagnostic("Job \(jobID) paused")
+        saveJobsNow()
+    }
+
+    func pauseActiveJob() {
+        guard let id = activeJobID, let job = activeJob, job.isActive else { return }
+        pauseRequested.insert(id)
+        cancelFlags[id]?.cancel()
+        bridge.cancelActiveDownload()
+        update(id) { job in
+            if job.isActive { job.message = "Pausing…" }
+        }
+        appendDiagnostic("Pause requested for job \(id)")
+    }
+
+    func resumeJob(_ jobID: String) {
+        guard let job = jobs.first(where: { $0.id == jobID }), job.isPaused else { return }
+        pauseRequested.remove(jobID)
+        update(jobID) { job in
+            job.status = "queued"
+            job.queueOrder = allocateQueueOrder()
+            job.error = nil
+            job.message = "Queued to resume."
+            job.downloadSpeed = nil
+            job.etaSeconds = nil
+        }
+        appendDiagnostic("Job \(jobID) queued to resume")
+        saveJobsNow()
+        startNextQueuedJobIfNeeded()
+    }
+
+    func cancelQueuedJob(_ jobID: String) {
+        guard let job = jobs.first(where: { $0.id == jobID }), job.isQueued || job.isPaused else { return }
+        pauseRequested.remove(jobID)
+        if let root = staging?.rootURL {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent("HeyDecryptJob-\(jobID)"))
+        }
+        update(jobID) { job in
+            job.status = "canceled"
+            job.stage = "canceled"
+            job.message = "Job canceled."
+            job.error = nil
+            job.downloadSpeed = nil
+            job.etaSeconds = nil
+        }
+        appendDiagnostic("Queued job \(jobID) canceled")
+        saveJobsNow()
+        startNextQueuedJobIfNeeded()
+    }
+
+    func beginTestFlightJob(_ app: TFBetaApp) {
         guard testFlight.isLoggedIn else {
             errorBanner = "Sign in to TestFlight first."
             return
@@ -700,7 +1008,7 @@ final class AppModel: ObservableObject {
             errorBanner = "This TestFlight app has no active build available. It may have expired or been removed."
             return
         }
-        guard let root = staging?.rootURL, staging?.available == true else {
+        guard staging?.available == true else {
             errorBanner = "No FairPlay staging path is available. Open Setup and check the diagnostics."
             selectedTab = .setup
             return
@@ -708,22 +1016,19 @@ final class AppModel: ObservableObject {
         errorBanner = nil
         let version = app.latestVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let title = version.isEmpty ? app.name : "\(app.name) \(version)"
-        let job = Job.queued(
+        var job = Job.queued(
             type: "testflight",
             title: title,
             bundleID: app.bundleID.isEmpty ? nil : app.bundleID,
             appID: Int64(app.id)
         )
-        let flag = CancelFlag()
-        cancelFlags[job.id] = flag
+        job.queueOrder = allocateQueueOrder()
+        job.testFlightApp = app
         completedByJobID.removeValue(forKey: job.id)
         upsert(job)
-        activeJobID = job.id
-        isProcessingJob = true
-        appendDiagnostic("TestFlight job \(job.id) started: \(title) [\(app.id)] bundle=\(app.bundleID.isEmpty ? "-" : app.bundleID) build=\(app.latestVersion ?? "-")")
-        activeTask = Task { [weak self] in
-            await self?.runTestFlightJob(jobID: job.id, app: app, title: title, stagingRoot: root, flag: flag)
-        }
+        appendDiagnostic("TestFlight job \(job.id) queued: \(title) [\(app.id)]")
+        saveJobsNow()
+        startNextQueuedJobIfNeeded()
     }
 
     private func applyTestFlightDownloadProgress(
@@ -779,15 +1084,21 @@ final class AppModel: ObservableObject {
 
     private func runTestFlightJob(jobID: String, app: TFBetaApp, title: String, stagingRoot: URL, flag: CancelFlag) async {
         let manager = FileManager.default
-        let work = stagingRoot.appendingPathComponent("HeyDecrypt-dl-\(jobID)", isDirectory: true)
+        let work = stagingRoot.appendingPathComponent("HeyDecryptJob-\(jobID)", isDirectory: true)
         var downloaded: TestFlightDownloadResult?
         defer {
             if let downloaded {
                 testFlight.cleanupDownload(downloaded)
             }
             testFlightDownloadTrackers.removeValue(forKey: jobID)
-            try? manager.removeItem(at: work)
+            let paused = pauseRequested.contains(jobID) || jobs.first(where: { $0.id == jobID })?.isPaused == true
+            if !paused {
+                try? manager.removeItem(at: work)
+            } else {
+                pauseRequested.remove(jobID)
+            }
             finishJobBookkeeping(jobID)
+            startNextQueuedJobIfNeeded()
         }
         do {
             try manager.createDirectory(at: work, withIntermediateDirectories: true)
@@ -820,6 +1131,10 @@ final class AppModel: ObservableObject {
             )
             downloaded = result
             testFlightDownloadTrackers.removeValue(forKey: jobID)
+            if pauseRequested.contains(jobID) {
+                markJobPaused(jobID)
+                throw CancellationError()
+            }
             if flag.isCancelled { throw CancellationError() }
             let downloadedSize = fileSize(result.outputURL)
             let elapsed = String(format: "%.1f", Date().timeIntervalSince(downloadStarted))
@@ -840,9 +1155,17 @@ final class AppModel: ObservableObject {
                 jobID: jobID,
                 flag: flag
             )
+            if pauseRequested.contains(jobID) {
+                markJobPaused(jobID)
+                throw CancellationError()
+            }
             guard !flag.isCancelled else { throw CancellationError() }
             try finishJob(jobID: jobID, outcome: outcome, title: title)
         } catch {
+            if pauseRequested.contains(jobID) {
+                markJobPaused(jobID)
+                return
+            }
             if !flag.isCancelled, !(error is CancellationError) {
                 appendDiagnostic("TestFlight job \(jobID) error: \(error.localizedDescription)")
                 failJob(
@@ -864,16 +1187,12 @@ final class AppModel: ObservableObject {
     }
 
     func beginAppStoreJob(_ app: StoreApp, externalVersionID: String? = nil, versionLabel: String? = nil) async {
-        guard !isProcessingJob else {
-            errorBanner = "Wait for the current job to finish."
-            return
-        }
         guard account.signedIn else {
             errorBanner = "Sign in with your Apple ID first."
             showAppleIDSheet = true
             return
         }
-        guard let root = staging?.rootURL, staging?.available == true else {
+        guard staging?.available == true else {
             errorBanner = "No FairPlay staging path is available. Open Setup and check the diagnostics."
             selectedTab = .setup
             return
@@ -881,17 +1200,16 @@ final class AppModel: ObservableObject {
         errorBanner = nil
         let label = (versionLabel?.isEmpty == false ? versionLabel : app.version) ?? ""
         let title = label.isEmpty ? app.name : "\(app.name) \(label)"
-        let job = Job.queued(type: "appstore", title: title, bundleID: app.bundleID, appID: app.id)
-        let flag = CancelFlag()
-        cancelFlags[job.id] = flag
+        var job = Job.queued(type: "appstore", title: title, bundleID: app.bundleID, appID: app.id)
+        job.queueOrder = allocateQueueOrder()
+        job.externalVersionID = externalVersionID
+        job.versionLabel = versionLabel
+        job.storeApp = app
         completedByJobID.removeValue(forKey: job.id)
         upsert(job)
-        activeJobID = job.id
-        isProcessingJob = true
-        appendDiagnostic("Job \(job.id) started: \(title) [\(app.id)] bundle=\(app.bundleID.isEmpty ? "-" : app.bundleID)\(externalVersionID.map { " externalVersion=\($0)" } ?? "")")
-        activeTask = Task { [weak self] in
-            await self?.runAppStoreJob(jobID: job.id, app: app, externalVersionID: externalVersionID, title: title, stagingRoot: root, flag: flag)
-        }
+        appendDiagnostic("Job \(job.id) queued: \(title) [\(app.id)]")
+        saveJobsNow()
+        startNextQueuedJobIfNeeded()
     }
 
     private func monitorAppStoreDownload(jobID: String, outputURL: URL, flag: CancelFlag) async {
@@ -949,45 +1267,71 @@ final class AppModel: ObservableObject {
 
     private func runAppStoreJob(jobID: String, app: StoreApp, externalVersionID: String?, title: String, stagingRoot: URL, flag: CancelFlag) async {
         let manager = FileManager.default
-        let work = stagingRoot.appendingPathComponent("HeyDecrypt-dl-\(jobID)", isDirectory: true)
+        let work = stagingRoot.appendingPathComponent("HeyDecryptJob-\(jobID)", isDirectory: true)
+        let output = work.appendingPathComponent("encrypted.ipa")
         defer {
-            try? manager.removeItem(at: work)
+            let paused = pauseRequested.contains(jobID) || jobs.first(where: { $0.id == jobID })?.isPaused == true
+            if !paused {
+                try? manager.removeItem(at: work)
+            } else {
+                pauseRequested.remove(jobID)
+            }
             finishJobBookkeeping(jobID)
+            startNextQueuedJobIfNeeded()
         }
         do {
             try manager.createDirectory(at: work, withIntermediateDirectories: true)
-            update(jobID) { job in
-                job.status = "running"
-                job.stage = "downloading"
-                job.progress = 0.05
-                job.message = "Starting the local App Store engine…"
-                job.downloadedBytes = 0
-                job.totalBytes = nil
-                job.downloadSpeed = nil
-                job.etaSeconds = nil
+            let alreadyDownloaded = manager.fileExists(atPath: output.path) && fileSize(output) > 0
+            if !alreadyDownloaded {
+                let partial = manager.fileExists(atPath: output.path + ".tmp")
+                update(jobID) { job in
+                    job.status = "running"
+                    job.stage = "downloading"
+                    if job.progress < 0.05 { job.progress = 0.05 }
+                    job.message = partial ? "Resuming App Store download…" : "Starting the local App Store engine…"
+                    if job.downloadedBytes == nil { job.downloadedBytes = 0 }
+                    job.totalBytes = nil
+                    job.downloadSpeed = nil
+                    job.etaSeconds = nil
+                }
+                if pauseRequested.contains(jobID) {
+                    markJobPaused(jobID)
+                    throw CancellationError()
+                }
+                let downloadStarted = Date()
+                appendDiagnostic("App Store download started: \(app.name) [\(app.id)]\(partial ? " (resuming partial file)" : "")")
+                let monitor = Task { [weak self] in
+                    await self?.monitorAppStoreDownload(jobID: jobID, outputURL: output, flag: flag)
+                }
+                defer { monitor.cancel() }
+                let downloaded = try await bridge.download(
+                    appID: app.id,
+                    bundleID: app.bundleID,
+                    externalVersionID: externalVersionID,
+                    outputURL: output
+                )
+                monitor.cancel()
+                if pauseRequested.contains(jobID) {
+                    markJobPaused(jobID)
+                    throw CancellationError()
+                }
+                if flag.isCancelled { throw CancellationError() }
+                let downloadedSize = fileSize(downloaded)
+                let elapsed = String(format: "%.1f", Date().timeIntervalSince(downloadStarted))
+                appendDiagnostic("Downloaded encrypted IPA (\(downloadedSize.byteCountText)) in \(elapsed)s")
+            } else {
+                appendDiagnostic("Resuming job \(jobID) from downloaded IPA")
             }
-            let output = work.appendingPathComponent("encrypted.ipa")
-            let downloadStarted = Date()
-            appendDiagnostic("App Store download started: \(app.name) [\(app.id)]")
-            let monitor = Task { [weak self] in
-                await self?.monitorAppStoreDownload(jobID: jobID, outputURL: output, flag: flag)
+            if pauseRequested.contains(jobID) {
+                markJobPaused(jobID)
+                throw CancellationError()
             }
-            defer { monitor.cancel() }
-            let downloaded = try await bridge.download(
-                appID: app.id,
-                bundleID: app.bundleID,
-                externalVersionID: externalVersionID,
-                outputURL: output
-            )
-            monitor.cancel()
-            if flag.isCancelled { throw CancellationError() }
-            let downloadedSize = fileSize(downloaded)
-            let elapsed = String(format: "%.1f", Date().timeIntervalSince(downloadStarted))
-            appendDiagnostic("Downloaded encrypted IPA (\(downloadedSize.byteCountText)) in \(elapsed)s")
+            let downloadedSize = fileSize(output)
             appendDiagnostic("Starting FairPlay decryption for job \(jobID)")
             update(jobID) { job in
+                job.status = "running"
                 job.stage = "decrypting"
-                job.progress = 0.35
+                job.progress = max(job.progress, 0.35)
                 job.message = "Unpacking and starting FairPlay…"
                 job.downloadedBytes = downloadedSize
                 job.totalBytes = downloadedSize
@@ -995,25 +1339,29 @@ final class AppModel: ObservableObject {
                 job.etaSeconds = nil
             }
             let outcome = try await decryptInBackground(
-                ipaURL: downloaded,
+                ipaURL: output,
                 stagingRoot: stagingRoot,
                 title: title,
                 jobID: jobID,
                 flag: flag
             )
+            if pauseRequested.contains(jobID) {
+                markJobPaused(jobID)
+                throw CancellationError()
+            }
             guard !flag.isCancelled else { throw CancellationError() }
             try finishJob(jobID: jobID, outcome: outcome, title: title)
         } catch {
+            if pauseRequested.contains(jobID) {
+                markJobPaused(jobID)
+                return
+            }
             failJob(jobID: jobID, error: error, cancelled: flag.isCancelled)
         }
     }
 
     func importIPA(from url: URL) async {
-        guard !isProcessingJob else {
-            errorBanner = "Wait for the current job to finish."
-            return
-        }
-        guard let root = staging?.rootURL, staging?.available == true else {
+        guard staging?.available == true else {
             errorBanner = "No FairPlay staging path is available. Open Setup and check the diagnostics."
             selectedTab = .setup
             return
@@ -1023,53 +1371,76 @@ final class AppModel: ObservableObject {
             return
         }
         errorBanner = nil
-        let title = url.deletingPathExtension().lastPathComponent
-        let job = Job.queued(type: "import", title: title.isEmpty ? "App" : title, bundleID: nil, appID: nil)
-        let flag = CancelFlag()
-        cancelFlags[job.id] = flag
+        let claimed: URL
+        do {
+            claimed = try await Task.detached(priority: .userInitiated) {
+                try ImportFileStore.claim(url)
+            }.value
+        } catch {
+            errorBanner = error.localizedDescription
+            return
+        }
+        let title = claimed.deletingPathExtension().lastPathComponent
+        var job = Job.queued(type: "import", title: title.isEmpty ? "App" : title, bundleID: nil, appID: nil)
+        job.queueOrder = allocateQueueOrder()
+        job.sourcePath = claimed.path
         completedByJobID.removeValue(forKey: job.id)
         upsert(job)
-        activeJobID = job.id
-        isProcessingJob = true
-        isImporting = true
-        importProgress = 0
-        appendDiagnostic("Import job \(job.id) started: \(title).ipa")
-
-        let scoped = url.startAccessingSecurityScopedResource()
-        activeTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runImportJob(jobID: job.id, sourceURL: url, title: title, stagingRoot: root, flag: flag)
-            if scoped { url.stopAccessingSecurityScopedResource() }
-        }
+        appendDiagnostic("Import job \(job.id) queued: \(title).ipa")
+        saveJobsNow()
+        startNextQueuedJobIfNeeded()
     }
 
-    private func runImportJob(jobID: String, sourceURL: URL, title: String, stagingRoot: URL, flag: CancelFlag) async {
+    private func runImportJob(jobID: String, sourceURL: URL?, title: String, stagingRoot: URL, flag: CancelFlag) async {
         let manager = FileManager.default
-        let work = stagingRoot.appendingPathComponent("HeyDecrypt-dl-\(jobID)", isDirectory: true)
+        let work = stagingRoot.appendingPathComponent("HeyDecryptJob-\(jobID)", isDirectory: true)
         defer {
-            try? manager.removeItem(at: work)
+            isImporting = false
+            let paused = pauseRequested.contains(jobID) || jobs.first(where: { $0.id == jobID })?.isPaused == true
+            if !paused {
+                try? manager.removeItem(at: work)
+                if let source = jobs.first(where: { $0.id == jobID })?.sourcePath {
+                    ImportFileStore.removeIfOwned(URL(fileURLWithPath: source))
+                }
+            } else {
+                pauseRequested.remove(jobID)
+            }
             finishJobBookkeeping(jobID)
+            startNextQueuedJobIfNeeded()
         }
         do {
             try manager.createDirectory(at: work, withIntermediateDirectories: true)
+            let copied = work.appendingPathComponent("input.ipa")
+            let alreadyCopied = manager.fileExists(atPath: copied.path) && fileSize(copied) > 0
             update(jobID) { job in
                 job.status = "running"
                 job.stage = "decrypting"
-                job.progress = 0.12
-                job.message = "Copying IPA into staging…"
+                job.progress = alreadyCopied ? max(job.progress, 0.35) : 0.12
+                job.message = alreadyCopied ? "Resuming FairPlay decryption…" : "Copying IPA into staging…"
             }
-            let copied = work.appendingPathComponent("input.ipa")
-            let source = sourceURL
-            let destination = copied
-            try await Task.detached(priority: .userInitiated) {
-                if manager.fileExists(atPath: destination.path) { try manager.removeItem(at: destination) }
-                try manager.copyItem(at: source, to: destination)
-            }.value
-            isImporting = false
-            importProgress = 1
-            if flag.isCancelled { throw CancellationError() }
+            if !alreadyCopied {
+                guard let sourceURL else {
+                    throw DecryptFailure.badArchive("The original IPA file is no longer available. Choose it again.")
+                }
+                isImporting = true
+                importProgress = 0
+                let source = sourceURL
+                let destination = copied
+                try await Task.detached(priority: .userInitiated) {
+                    if manager.fileExists(atPath: destination.path) { try manager.removeItem(at: destination) }
+                    try manager.copyItem(at: source, to: destination)
+                }.value
+                isImporting = false
+                importProgress = 1
+                if pauseRequested.contains(jobID) {
+                    markJobPaused(jobID)
+                    throw CancellationError()
+                }
+                if flag.isCancelled { throw CancellationError() }
+            }
             update(jobID) { job in
-                job.progress = 0.35
+                job.stage = "decrypting"
+                job.progress = max(job.progress, 0.35)
                 job.message = "Unpacking and starting FairPlay…"
             }
             let outcome = try await decryptInBackground(
@@ -1079,9 +1450,17 @@ final class AppModel: ObservableObject {
                 jobID: jobID,
                 flag: flag
             )
+            if pauseRequested.contains(jobID) {
+                markJobPaused(jobID)
+                throw CancellationError()
+            }
             guard !flag.isCancelled else { throw CancellationError() }
             try finishJob(jobID: jobID, outcome: outcome, title: title)
         } catch {
+            if pauseRequested.contains(jobID) {
+                markJobPaused(jobID)
+                return
+            }
             isImporting = false
             importProgress = 0
             failJob(jobID: jobID, error: error, cancelled: flag.isCancelled)
@@ -1150,6 +1529,8 @@ final class AppModel: ObservableObject {
         if outcome.decrypted == 0 {
             appendDiagnostic("Note: the imported IPA was already decrypted; a stripped clean copy was saved.")
         }
+        finishBackgroundJob(jobID)
+        saveJobsNow()
     }
 
     private func finishJobBookkeeping(_ jobID: String) {
@@ -1167,6 +1548,8 @@ final class AppModel: ObservableObject {
                 job.error = nil
             }
             appendDiagnostic("Job \(jobID) canceled")
+            finishBackgroundJob(jobID)
+            saveJobsNow()
             return
         }
         let api: APIError
@@ -1183,6 +1566,8 @@ final class AppModel: ObservableObject {
             job.message = api.message
         }
         appendDiagnostic("Job \(jobID) failed [\(api.code)]: \(api.message)")
+        finishBackgroundJob(jobID)
+        saveJobsNow()
     }
 
     /// Removes the embedded engine's local session/cookies. Useful if a failed
@@ -1203,10 +1588,12 @@ final class AppModel: ObservableObject {
 
     func cancelActiveJob() {
         guard let id = activeJobID else { return }
+        pauseRequested.remove(id)
         cancelFlags[id]?.cancel()
+        bridge.cancelActiveDownload()
         update(id) { job in
             if job.isActive {
-                job.message = "Canceling… (the current store request must return first)"
+                job.message = "Canceling…"
             }
         }
     }
@@ -1220,6 +1607,14 @@ final class AppModel: ObservableObject {
         guard let index = jobs.firstIndex(where: { $0.id == jobID }) else { return }
         mutate(&jobs[index])
         jobs[index].updatedAt = ISO8601DateFormatter().string(from: Date())
+        backgroundJobs.jobDidUpdate(jobs[index])
+        scheduleJobsSave()
+    }
+
+    private func finishBackgroundJob(_ jobID: String) {
+        if let job = jobs.first(where: { $0.id == jobID }) {
+            backgroundJobs.jobDidFinish(job)
+        }
     }
 
     private func upsert(_ job: Job) {
@@ -1228,7 +1623,8 @@ final class AppModel: ObservableObject {
         } else {
             jobs.insert(job, at: 0)
         }
-        if jobs.count > 30 { jobs = Array(jobs.prefix(30)) }
+        pruneJobs()
+        scheduleJobsSave()
     }
 
     // MARK: - Library

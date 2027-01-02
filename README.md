@@ -18,8 +18,10 @@ HeyDecrypt downloads or opens an encrypted app file (IPA), removes FairPlay and 
 - Top Free, Top Paid, and Top Grossing charts for any App Store region.
 - Purchased tab split into Paid, Free, and Price Unavailable, including removed apps and older versions.
 - Download and decrypt TestFlight beta apps.
-- Decrypt an encrypted IPA from Files without signing in.
-- Save to Files or share the finished IPA.
+- Decrypt an encrypted IPA from Files or the Share Sheet without signing in.
+- Pause, resume, and keep jobs after restarting the app.
+- Background completion notifications and Live Activities.
+- Save to Files, share, or transfer finished IPAs over local Wi-Fi.
 - In-app update checks.
 
 ## Download

@@ -19,11 +19,20 @@
       "iconURL": "https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/Resources/AppIcon.png",
       "tintColor": "0A84FF",
       "category": "utilities",
-      "version": "1.2.0",
-      "versionDate": "2027-01-01T00:00:00Z",
-      "size": 14174664,
-      "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.2.0/HeyDecrypt-1.2.0-unsigned.ipa",
+      "version": "1.3.0",
+      "versionDate": "2027-01-02T00:00:00Z",
+      "size": 14207293,
+      "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.3.0/HeyDecrypt-1.3.0-unsigned.ipa",
       "versions": [
+        {
+          "version": "1.3.0",
+          "buildVersion": "4",
+          "date": "2027-01-02",
+          "localizedDescription": "Background notifications and Live Activities, Share Sheet import, persistent paused jobs with pause/resume, Wi-Fi Transfer, safer imports, and faster downloads and cancellation.",
+          "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.3.0/HeyDecrypt-1.3.0-unsigned.ipa",
+          "size": 14207293,
+          "minOSVersion": "16.0"
+        },
         {
           "version": "1.2.0",
           "buildVersion": "3",
@@ -59,6 +68,17 @@
     }
   ],
   "news": [
+    {
+      "title": "HeyDecrypt 1.3.0 beta",
+      "identifier": "heydecrypt-1.3.0-beta",
+      "caption": "Background jobs and Live Activities, Share Sheet import, pause/resume, Wi-Fi Transfer and faster downloads.",
+      "date": "2027-01-02",
+      "tintColor": "#0A84FF",
+      "imageURL": "https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/Resources/AppIcon.png",
+      "notify": false,
+      "url": "https://github.com/dan1165/HeyDecrypt/releases/tag/v1.3.0",
+      "appID": "com.dan1165.heydecrypt"
+    },
     {
       "title": "HeyDecrypt 1.2.0 beta",
       "identifier": "heydecrypt-1.2.0-beta",

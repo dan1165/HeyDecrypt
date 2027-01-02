@@ -106,6 +106,12 @@ struct JobProgressView: View {
         }
 
         Section {
+            Button {
+                model.pauseActiveJob()
+            } label: {
+                Label("Pause Job", systemImage: "pause.circle")
+                    .frame(maxWidth: .infinity)
+            }
             Button(role: .destructive) {
                 model.cancelActiveJob()
             } label: {

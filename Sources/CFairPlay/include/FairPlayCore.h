@@ -86,6 +86,14 @@ int fp_decrypt_file(const char *in_path, const char *out_path, fp_log_t log, voi
 int fp_decrypt_file_ex(const char *in_path, const char *out_path, fp_log_t log, void *ctx,
                        fp_file_stats_t *stats);
 
+/// Cancellation callback. Returning non-zero aborts the current file promptly.
+typedef int (*fp_cancel_t)(void *ctx);
+
+/// Same as `fp_decrypt_file_ex`, with a cancellation callback checked while
+/// copying and while decrypting/verifying each page.
+int fp_decrypt_file_ex_cancel(const char *in_path, const char *out_path, fp_log_t log, void *ctx,
+                              fp_file_stats_t *stats, fp_cancel_t is_cancelled, void *cancel_ctx);
+
 /// Which plausibility rule is active: 0 = entropy collapse (default),
 /// 1 = the legacy "must contain ARM64 landmarks" rule.
 /// Overridable at launch with IPADN_FP_HEURISTIC=legacy|new (cached on first use).

@@ -412,8 +412,14 @@ void fp_attempt_describe(const fp_attempt_t *a, char *buf, size_t len) {
 }
 
 static int fp_attempt_internal(const char *path, const fp_slice_t *s, int mode, bool addsigs,
-                               uint8_t *out, int out_fd, fp_attempt_t *res) {
+                               uint8_t *out, int out_fd, fp_attempt_t *res,
+                               fp_cancel_t is_cancelled, void *cancel_ctx) {
     if (!path || !s || !res) return -1;
+    if (is_cancelled && is_cancelled(cancel_ctx)) {
+        memset(res, 0, sizeof *res);
+        res->mmap_errno = ECANCELED;
+        return -1;
+    }
     memset(res, 0, sizeof *res);
     res->mode = mode;
     res->addsigs = addsigs;
@@ -501,6 +507,15 @@ static int fp_attempt_internal(const char *path, const fp_slice_t *s, int mode, 
     uint64_t hist_after[256] = {0};
     bool io_ok = true;
     for (uint64_t off = 0; off < (uint64_t)s->cryptsize; off += window) {
+        if (is_cancelled && is_cancelled(cancel_ctx)) {
+            free(orig_chunk);
+            free(plain_chunk);
+            munmap(base, (size_t)map_len);
+            close(fd);
+            res->mmap_errno = ECANCELED;
+            res->ms = fp_now_ms() - t0;
+            return -1;
+        }
         size_t chunk_len = (size_t)(((uint64_t)s->cryptsize - off < window)
                                     ? ((uint64_t)s->cryptsize - off) : window);
         if (!fp_pread_full(fd, orig_chunk, chunk_len, (off_t)(s->slice_off + s->cryptoff + off))) {
@@ -542,6 +557,11 @@ static int fp_attempt_internal(const char *path, const fp_slice_t *s, int mode, 
             }
             uint8_t *dst = out ? (out + off) : plain_chunk;
             for (size_t p_off = 0; p_off < chunk_len; p_off += (size_t)page) {
+                if (is_cancelled && is_cancelled(cancel_ctx)) {
+                    write_ok = false;
+                    errno = ECANCELED;
+                    break;
+                }
                 size_t n = (p_off + (size_t)page <= chunk_len) ? (size_t)page : (chunk_len - p_off);
                 vm_size_t got = 0;
                 kern_return_t kr = vm_read_overwrite(
@@ -559,6 +579,11 @@ static int fp_attempt_internal(const char *path, const fp_slice_t *s, int mode, 
                     }
                     memset(dst + p_off, 0, n);
                 }
+            }
+            if (is_cancelled && is_cancelled(cancel_ctx)) {
+                write_ok = false;
+                errno = ECANCELED;
+                break;
             }
             if (!res->changed && memcmp(orig_chunk, dst, chunk_len) != 0) {
                 res->changed = true;
@@ -584,12 +609,12 @@ static int fp_attempt_internal(const char *path, const fp_slice_t *s, int mode, 
 
 int fp_attempt(const char *path, const fp_slice_t *s, int mode, bool addsigs,
                uint8_t *out, fp_attempt_t *res) {
-    return fp_attempt_internal(path, s, mode, addsigs, out, -1, res);
+    return fp_attempt_internal(path, s, mode, addsigs, out, -1, res, NULL, NULL);
 }
 
 #pragma mark - decrypt to file
 
-static int fp_copy_file(const char *src, const char *dst) {
+static int fp_copy_file_cancel(const char *src, const char *dst, fp_cancel_t is_cancelled, void *cancel_ctx) {
     int in = open(src, O_RDONLY | O_NOFOLLOW);
     if (in < 0) return -1;
     struct stat st;
@@ -602,6 +627,11 @@ static int fp_copy_file(const char *src, const char *dst) {
     off_t written = 0;
     int rc = 0;
     for (;;) {
+        if (is_cancelled && is_cancelled(cancel_ctx)) {
+            errno = ECANCELED;
+            rc = -1;
+            break;
+        }
         r = read(in, buf, 1 << 20);
         if (r == 0) break;
         if (r < 0) {
@@ -619,12 +649,21 @@ static int fp_copy_file(const char *src, const char *dst) {
     return rc;
 }
 
+static int fp_copy_file(const char *src, const char *dst) {
+    return fp_copy_file_cancel(src, dst, NULL, NULL);
+}
+
 int fp_decrypt_file(const char *in_path, const char *out_path, fp_log_t log, void *ctx) {
     return fp_decrypt_file_ex(in_path, out_path, log, ctx, NULL);
 }
 
 int fp_decrypt_file_ex(const char *in_path, const char *out_path, fp_log_t log, void *ctx,
                        fp_file_stats_t *stats) {
+    return fp_decrypt_file_ex_cancel(in_path, out_path, log, ctx, stats, NULL, NULL);
+}
+
+int fp_decrypt_file_ex_cancel(const char *in_path, const char *out_path, fp_log_t log, void *ctx,
+                              fp_file_stats_t *stats, fp_cancel_t is_cancelled, void *cancel_ctx) {
     if (!in_path || !out_path) return -1;
     if (stats) memset(stats, 0, sizeof *stats);
     fp_slice_t slices[FP_MAX_SLICES];
@@ -648,7 +687,7 @@ int fp_decrypt_file_ex(const char *in_path, const char *out_path, fp_log_t log, 
         same_path = (st_in.st_dev == st_out.st_dev && st_in.st_ino == st_out.st_ino);
     }
     if (!encrypted) {
-        if (!same_path && fp_copy_file(in_path, out_path) != 0) return -1;
+        if (!same_path && fp_copy_file_cancel(in_path, out_path, is_cancelled, cancel_ctx) != 0) return -1;
         return 1;
     }
 
@@ -662,7 +701,7 @@ int fp_decrypt_file_ex(const char *in_path, const char *out_path, fp_log_t log, 
         unlink(work_path);
         target_path = work_path;
     }
-    if (fp_copy_file(in_path, target_path) != 0) {
+    if (fp_copy_file_cancel(in_path, target_path, is_cancelled, cancel_ctx) != 0) {
         fp_log(log, ctx, "  copy failed: %s", strerror(errno));
         free(work_path);
         return -1;
@@ -690,6 +729,11 @@ int fp_decrypt_file_ex(const char *in_path, const char *out_path, fp_log_t log, 
 
     int rc = 0;
     for (int i = 0; i < count && rc == 0; i++) {
+        if (is_cancelled && is_cancelled(cancel_ctx)) {
+            errno = ECANCELED;
+            rc = -1;
+            break;
+        }
         const fp_slice_t *s = &slices[i];
         if (!s->has_enc || s->cryptid == 0) continue;
         uint64_t cid_off = s->enc_lc_off + offsetof(struct encryption_info_command, cryptid);
@@ -719,7 +763,12 @@ int fp_decrypt_file_ex(const char *in_path, const char *out_path, fp_log_t log, 
             fp_attempt_t attempt;
             char line[512];
             int attempt_rc = fp_attempt_internal(in_path, s, order[k].mode, order[k].addsigs,
-                                                 NULL, out, &attempt);
+                                                 NULL, out, &attempt, is_cancelled, cancel_ctx);
+            if (is_cancelled && is_cancelled(cancel_ctx)) {
+                errno = ECANCELED;
+                rc = -1;
+                break;
+            }
             bool verdict = (attempt_rc == 0) && fp_attempt_looks_decrypted(&attempt);
             bool hard_ok = fp_attempt_hard_ok(&attempt);
             fp_attempt_describe(&attempt, line, sizeof line);
@@ -739,6 +788,7 @@ int fp_decrypt_file_ex(const char *in_path, const char *out_path, fp_log_t log, 
                 break;
             }
         }
+        if (rc != 0) break;
         if (!done) { rc = -1; break; }
         uint32_t zero = 0;
         if (!fp_pwrite_full(out, &zero, 4, (off_t)cid_off)) {
