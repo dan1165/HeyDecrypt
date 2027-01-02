@@ -1,3 +1,10 @@
+## 1.3.1
+
+- Fixed the version picker hanging on “Loading Versions…” for apps with many releases.
+- Restored version numbers for older versions using batched metadata lookups.
+- Sped up older-version loading with URL-bag caching, concurrent metadata requests, and cached version names.
+- Unresolved older versions now show “Loading Version…” and then “Version Unavailable” instead of “Older Version”.
+
 ## 1.3.0
 
 - Fixed App Store sign-in returning to the login screen after a successful sign-in.

@@ -25,10 +25,10 @@ index b419e7a..f36719b 100644
  	return log.NewLogger(log.Args{
 diff --git a/cmd/heydecrypt_bridge.go b/cmd/heydecrypt_bridge.go
 new file mode 100644
-index 0000000..0b33824
+index 0000000..480cd84
 --- /dev/null
 +++ b/cmd/heydecrypt_bridge.go
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,134 @@
 +package cmd
 +
 +import (
@@ -36,6 +36,8 @@ index 0000000..0b33824
 +	"encoding/json"
 +	"fmt"
 +	"io"
++	nethttp "net/http"
++	"net/url"
 +	"path/filepath"
 +	"sync"
 +
@@ -49,6 +51,29 @@ index 0000000..0b33824
 +)
 +
 +var bridgeRunLock sync.Mutex
++
++type lockedCookieJar struct {
++	mu  sync.Mutex
++	jar *cookiejar.Jar
++}
++
++func (l *lockedCookieJar) Cookies(u *url.URL) []*nethttp.Cookie {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return l.jar.Cookies(u)
++}
++
++func (l *lockedCookieJar) SetCookies(u *url.URL, cookies []*nethttp.Cookie) {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	l.jar.SetCookies(u, cookies)
++}
++
++func (l *lockedCookieJar) Save() error {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	return l.jar.Save()
++}
 +
 +// bridgeInit replaces init with a non-panicking version so the app can show
 +// the real reason if state, cookies or the keyring cannot be initialised.
@@ -69,7 +94,7 @@ index 0000000..0b33824
 +	if err != nil {
 +		return fmt.Errorf("cookie jar: %w", err)
 +	}
-+	dependencies.CookieJar = jar
++	dependencies.CookieJar = &lockedCookieJar{jar: jar}
 +	ring, err := openKeyring(keyring.Config{
 +		AllowedBackends:          []keyring.BackendType{keyring.FileBackend},
 +		ServiceName:              KeychainServiceName,
@@ -118,6 +143,7 @@ index 0000000..0b33824
 +
 +	cmd := rootCmd()
 +	cmd.AddCommand(newCommerceHistoryCommand())
++	cmd.AddCommand(newVersionMetadataCommand())
 +	cmd.PersistentPreRun = nil
 +	cmd.PersistentPreRunE = func(c *cobra.Command, _ []string) error {
 +		ctx := context.WithValue(context.Background(), interactiveKey, false)
@@ -689,6 +715,159 @@ index 0000000..ca26e29
 +	}
 +	return 0, false
 +}
+diff --git a/cmd/heydecrypt_version_metadata.go b/cmd/heydecrypt_version_metadata.go
+new file mode 100644
+index 0000000..74585a0
+--- /dev/null
++++ b/cmd/heydecrypt_version_metadata.go
+@@ -0,0 +1,147 @@
++package cmd
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/majd/ipatool/v2/pkg/appstore"
++	"github.com/spf13/cobra"
++)
++
++type versionMetadataRow struct {
++	ExternalVersionID string `json:"externalVersionID"`
++	DisplayVersion    string `json:"displayVersion,omitempty"`
++	Error             string `json:"error,omitempty"`
++}
++
++type versionMetadataOutput struct {
++	Results []versionMetadataRow `json:"results"`
++	Error   string               `json:"error,omitempty"`
++}
++
++func newVersionMetadataCommand() *cobra.Command {
++	cmd := &cobra.Command{
++		Use:    "__version_metadata",
++		Hidden: true,
++		Args:   cobra.NoArgs,
++		RunE: func(cmd *cobra.Command, _ []string) error {
++			idsFlag, _ := cmd.Flags().GetString("external-version-ids")
++			appID, _ := cmd.Flags().GetInt64("app-id")
++			bundleID, _ := cmd.Flags().GetString("bundle-identifier")
++			platformFlag, _ := cmd.Flags().GetString("platform")
++			platform, err := appstore.ParsePlatform(platformFlag)
++			if err != nil {
++				return err
++			}
++			ctx, cancel := context.WithTimeout(cmd.Context(), 90*time.Second)
++			defer cancel()
++			output := runVersionMetadata(ctx, appID, bundleID, platform, idsFlag)
++			data, err := json.Marshal(output)
++			if err != nil {
++				return err
++			}
++			_, err = fmt.Fprintln(outputWriter, string(data))
++			return err
++		},
++	}
++	cmd.Flags().Int64("app-id", 0, "app ID")
++	cmd.Flags().String("bundle-identifier", "", "bundle identifier")
++	cmd.Flags().String("external-version-ids", "", "comma-separated external version IDs")
++	cmd.Flags().String("platform", "iphone", "platform")
++	return cmd
++}
++
++func runVersionMetadata(ctx context.Context, appID int64, bundleID string, platform appstore.Platform, idsFlag string) versionMetadataOutput {
++	rawIDs := strings.Split(strings.TrimSpace(idsFlag), ",")
++	ids := make([]string, 0, len(rawIDs))
++	for _, value := range rawIDs {
++		value = strings.TrimSpace(value)
++		if value != "" {
++			ids = append(ids, value)
++		}
++	}
++	output := versionMetadataOutput{Results: make([]versionMetadataRow, len(ids))}
++	if len(ids) == 0 {
++		return output
++	}
++	if platform == "" {
++		platform = appstore.PlatformIPhone
++	}
++	info, err := dependencies.AppStore.AccountInfo()
++	if err != nil {
++		output.Error = "not signed in"
++		for i, id := range ids {
++			output.Results[i] = versionMetadataRow{ExternalVersionID: id, Error: output.Error}
++		}
++		return output
++	}
++	acc := info.Account
++	app := appstore.App{ID: appID, BundleID: bundleID}
++	if app.ID == 0 && bundleID != "" {
++		lookup, lookupErr := dependencies.AppStore.Lookup(appstore.LookupInput{Account: acc, BundleID: bundleID, Platform: platform})
++		if lookupErr != nil {
++			output.Error = lookupErr.Error()
++			for i, id := range ids {
++				output.Results[i] = versionMetadataRow{ExternalVersionID: id, Error: output.Error}
++			}
++			return output
++		}
++		app = lookup.App
++	}
++
++	// Warm the kbsync cache once so concurrent workers do not each launch the
++	// emulator for the first request.
++	fetchOne := func(index int) {
++		id := ids[index]
++		itemCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
++		defer cancel()
++		meta, metaErr := dependencies.AppStore.GetVersionMetadata(appstore.GetVersionMetadataInput{
++			Context: itemCtx, Account: acc, App: app, VersionID: id, Platform: platform,
++		})
++		row := versionMetadataRow{ExternalVersionID: id}
++		if metaErr != nil {
++			row.Error = metaErr.Error()
++		} else {
++			row.DisplayVersion = meta.DisplayVersion
++		}
++		output.Results[index] = row
++	}
++	fetchOne(0)
++	if len(ids) == 1 || ctx.Err() != nil {
++		return output
++	}
++	next := 1
++	var nextMu sync.Mutex
++	var wg sync.WaitGroup
++	workers := 8
++	if len(ids)-1 < workers {
++		workers = len(ids) - 1
++	}
++	for w := 0; w < workers; w++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for {
++				nextMu.Lock()
++				if next >= len(ids) || ctx.Err() != nil {
++					nextMu.Unlock()
++					return
++				}
++				index := next
++				next++
++				nextMu.Unlock()
++				if ctx.Err() != nil {
++					output.Results[index] = versionMetadataRow{ExternalVersionID: ids[index], Error: "canceled"}
++					continue
++				}
++				fetchOne(index)
++			}
++		}()
++	}
++	wg.Wait()
++	return output
++}
 diff --git a/cmd/keyring_ios.go b/cmd/keyring_ios.go
 index 85650cc..346f824 100644
 --- a/cmd/keyring_ios.go
@@ -746,6 +925,63 @@ index 85650cc..346f824 100644
 -	return nil
 +	return ring, nil
  }
+diff --git a/pkg/appstore/appstore.go b/pkg/appstore/appstore.go
+index b107915..5ec77e1 100644
+--- a/pkg/appstore/appstore.go
++++ b/pkg/appstore/appstore.go
+@@ -1,6 +1,7 @@
+ package appstore
+ 
+ import (
++	"sync"
+ 	"time"
+ 
+ 	"github.com/majd/ipatool/v2/pkg/http"
+@@ -55,6 +56,10 @@ type appstore struct {
+ 	authRetrySleep      func(time.Duration)
+ 	machine             machine.Machine
+ 	os                  operatingsystem.OperatingSystem
++
++	bagCacheMu   sync.Mutex
++	bagCacheGUID string
++	bagCache     *urlBag
+ }
+ 
+ type Args struct {
+diff --git a/pkg/appstore/appstore_bag.go b/pkg/appstore/appstore_bag.go
+index 54a8115..6e9d0b6 100644
+--- a/pkg/appstore/appstore_bag.go
++++ b/pkg/appstore/appstore_bag.go
+@@ -69,6 +69,14 @@ func (t *appstore) bag(guid string) (BagOutput, error) {
+ 
+ // Download endpoints do not require the authentication-specific SAP configuration.
+ func (t *appstore) fetchURLBag(guid string) (urlBag, error) {
++	t.bagCacheMu.Lock()
++	if t.bagCache != nil && t.bagCacheGUID == guid {
++		bag := *t.bagCache
++		t.bagCacheMu.Unlock()
++		return bag, nil
++	}
++	t.bagCacheMu.Unlock()
++
+ 	res, err := t.bagClient.Send(t.bagRequest(guid))
+ 	if err != nil {
+ 		return urlBag{}, fmt.Errorf("failed to send http request: %w", err)
+@@ -78,7 +86,13 @@ func (t *appstore) fetchURLBag(guid string) (urlBag, error) {
+ 		return urlBag{}, fmt.Errorf("received unexpected status code: %d", res.StatusCode)
+ 	}
+ 
+-	return res.Data.URLBag, nil
++	bag := res.Data.URLBag
++	t.bagCacheMu.Lock()
++	bagCopy := bag
++	t.bagCache = &bagCopy
++	t.bagCacheGUID = guid
++	t.bagCacheMu.Unlock()
++	return bag, nil
+ }
+ 
+ type bagResult struct {
 diff --git a/pkg/appstore/appstore_download.go b/pkg/appstore/appstore_download.go
 index f1c3886..4f0abca 100644
 --- a/pkg/appstore/appstore_download.go

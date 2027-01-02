@@ -288,6 +288,48 @@ final class StoreBridge: @unchecked Sendable {
         return []
     }
 
+    private struct VersionMetadataResponse: Decodable {
+        struct Row: Decodable {
+            let externalVersionID: String
+            let displayVersion: String?
+            let error: String?
+        }
+        let results: [Row]?
+        let error: String?
+    }
+
+    /// Resolves App Store marketing versions for several external IDs in one
+    /// engine call. The Go side fetches them with a bounded worker pool.
+    func versionDisplayNames(appID: Int64, bundleID: String?, externalVersionIDs: [String]) async -> [String: String] {
+        guard !externalVersionIDs.isEmpty else { return [:] }
+        var args = [
+            "__version_metadata",
+            "--platform=iphone",
+            "--external-version-ids=\(externalVersionIDs.joined(separator: ","))"
+        ]
+        if appID != 0 {
+            args.append("--app-id=\(appID)")
+        } else if let bundleID, !bundleID.isEmpty {
+            args.append("--bundle-identifier=\(bundleID)")
+        }
+        let result = await run(args)
+        guard result.code == 0 else { return [:] }
+        let candidates = result.output
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.hasPrefix("{") && $0.hasSuffix("}") }
+        guard let line = candidates.last, let data = line.data(using: .utf8),
+              let response = try? JSONDecoder().decode(VersionMetadataResponse.self, from: data),
+              let rows = response.results else { return [:] }
+        var names: [String: String] = [:]
+        for row in rows {
+            if let version = row.displayVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !version.isEmpty {
+                names[row.externalVersionID] = version
+            }
+        }
+        return names
+    }
+
     /// Resolves the App Store marketing version for one external version ID.
     func versionDisplayName(appID: Int64, bundleID: String?, externalVersionID: String) async -> String? {
         var args = [

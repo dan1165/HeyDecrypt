@@ -22,13 +22,12 @@ enum StoreVersionService {
     /// Builds the selectable version list, newest first. External version IDs are
     /// returned oldest-to-newest by the store, while the public product page lists
     /// version numbers newest-first. The two lists can differ when Apple hides old
-    /// releases, so pair them from the newest end and resolve any leftover IDs
-    /// through the store engine instead of treating the ID as a version number.
+    /// releases, so pair them from the newest end and never make one metadata
+    /// request per leftover old version (apps with many releases would stall).
     static func versions(
         for app: StoreApp,
         externalIDs: [String],
-        country: String,
-        resolveMissing: ((String) async -> String?)? = nil
+        country: String
     ) async -> [StoreVersion] {
         let newestFirst = Array(externalIDs.reversed())
         guard !newestFirst.isEmpty else { return [] }
@@ -39,13 +38,6 @@ enum StoreVersionService {
         }
         if display[0] == nil, let version = app.version, !version.isEmpty {
             display[0] = version
-        }
-        if let resolveMissing {
-            for index in display.indices where display[index] == nil {
-                if let resolved = await resolveMissing(newestFirst[index]), !resolved.isEmpty {
-                    display[index] = resolved
-                }
-            }
         }
         return newestFirst.enumerated().map { index, externalID in
             StoreVersion(

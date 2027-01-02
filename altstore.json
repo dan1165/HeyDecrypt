@@ -20,6 +20,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.3.1",
+          "buildVersion": "5",
+          "date": "2027-01-02",
+          "localizedDescription": "Fixed version picker hanging on apps with many releases, restored older version numbers, and sped up version metadata loading.",
+          "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.3.1/HeyDecrypt-1.3.1-unsigned.ipa",
+          "size": 14223494,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "1.3.0",
           "buildVersion": "4",
           "date": "2027-01-02",
@@ -63,6 +72,17 @@
     }
   ],
   "news": [
+    {
+      "title": "HeyDecrypt 1.3.1 beta",
+      "identifier": "heydecrypt-1.3.1-beta",
+      "caption": "Faster version picker with older version numbers restored.",
+      "date": "2027-01-02",
+      "tintColor": "#0A84FF",
+      "imageURL": "https://raw.githubusercontent.com/dan1165/HeyDecrypt/main/Resources/AppIcon.png",
+      "notify": false,
+      "url": "https://github.com/dan1165/HeyDecrypt/releases/tag/v1.3.1",
+      "appID": "com.dan1165.heydecrypt"
+    },
     {
       "title": "HeyDecrypt 1.3.0 beta",
       "identifier": "heydecrypt-1.3.0-beta",

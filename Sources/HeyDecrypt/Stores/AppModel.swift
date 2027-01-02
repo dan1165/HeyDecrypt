@@ -1179,11 +1179,68 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private var versionNamesFileURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("HeyDecryptVersionNames.json")
+    }
+
+    private var versionNamesCache: [String: [String: String]]? {
+        get { _versionNamesCache }
+        set { _versionNamesCache = newValue }
+    }
+    private var _versionNamesCache: [String: [String: String]]?
+
+    private func loadVersionNamesCacheIfNeeded() -> [String: [String: String]] {
+        if let loaded = versionNamesCache { return loaded }
+        guard let data = try? Data(contentsOf: versionNamesFileURL),
+              let decoded = try? JSONDecoder().decode([String: [String: String]].self, from: data) else {
+            versionNamesCache = [:]
+            return [:]
+        }
+        versionNamesCache = decoded
+        return decoded
+    }
+
+    private func saveVersionNamesCache(_ cache: [String: [String: String]]) {
+        versionNamesCache = cache
+        if let data = try? JSONEncoder().encode(cache) {
+            try? data.write(to: versionNamesFileURL, options: .atomic)
+        }
+    }
+
+    func resolveVersionDisplayNames(for app: StoreApp, externalVersionIDs: [String]) async -> [String: String] {
+        guard !externalVersionIDs.isEmpty else { return [:] }
+        let key = String(app.id)
+        var cache = loadVersionNamesCacheIfNeeded()
+        var appCache = cache[key] ?? [:]
+        let missing = externalVersionIDs.filter { appCache[$0] == nil }
+        var resolved: [String: String] = [:]
+        if !missing.isEmpty {
+            let fetched = await bridge.versionDisplayNames(
+                appID: app.id,
+                bundleID: app.bundleID,
+                externalVersionIDs: missing
+            )
+            if !fetched.isEmpty {
+                for (id, version) in fetched {
+                    appCache[id] = version
+                    resolved[id] = version
+                }
+                cache[key] = appCache
+                saveVersionNamesCache(cache)
+            }
+        }
+        for id in externalVersionIDs {
+            if resolved[id] == nil, let version = appCache[id] {
+                resolved[id] = version
+            }
+        }
+        return resolved
+    }
+
     func loadVersions(for app: StoreApp) async throws -> [StoreVersion] {
         let ids = try await bridge.versions(appID: app.id, bundleID: app.bundleID)
-        return await StoreVersionService.versions(for: app, externalIDs: ids, country: storeRegion) { [bridge] externalID in
-            await bridge.versionDisplayName(appID: app.id, bundleID: app.bundleID, externalVersionID: externalID)
-        }
+        return await StoreVersionService.versions(for: app, externalIDs: ids, country: storeRegion)
     }
 
     func beginAppStoreJob(_ app: StoreApp, externalVersionID: String? = nil, versionLabel: String? = nil) async {

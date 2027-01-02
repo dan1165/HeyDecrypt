@@ -8,6 +8,7 @@ struct VersionPickerView: View {
 
     @State private var versions: [StoreVersion] = []
     @State private var isLoading = true
+    @State private var isResolvingNames = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -67,7 +68,7 @@ struct VersionPickerView: View {
                             } label: {
                                 HStack(spacing: 12) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(version.title)
+                                        Text(rowTitle(version))
                                             .foregroundStyle(.primary)
                                         if version.displayVersion == nil {
                                             Text("Build \(version.externalVersionID)")
@@ -88,7 +89,9 @@ struct VersionPickerView: View {
                     } header: {
                         Text("\(versions.count) \(versions.count == 1 ? "Version" : "Versions")")
                     } footer: {
-                        Text("Older versions only download if Apple still serves them for this Apple ID.")
+                        Text(isResolvingNames
+                             ? "Loading older version numbers…"
+                             : "Older versions only download if Apple still serves them for this Apple ID.")
                     }
                 }
             }
@@ -104,6 +107,16 @@ struct VersionPickerView: View {
         .task { await load() }
     }
 
+    private func rowTitle(_ version: StoreVersion) -> String {
+        if let display = version.displayVersion, !display.isEmpty {
+            return version.isLatest ? "Version \(display) (Latest)" : "Version \(display)"
+        }
+        if isResolvingNames {
+            return version.isLatest ? "Latest Version" : "Loading Version…"
+        }
+        return version.isLatest ? "Latest Version" : "Version Unavailable"
+    }
+
     private func load() async {
         isLoading = true
         errorMessage = nil
@@ -114,5 +127,27 @@ struct VersionPickerView: View {
             errorMessage = error.heyDisplayMessage
         }
         isLoading = false
+        await resolveMissingNames()
+    }
+
+    private func resolveMissingNames() async {
+        var unresolved = versions.filter { $0.displayVersion == nil }.map(\.externalVersionID)
+        guard !unresolved.isEmpty else { return }
+        isResolvingNames = true
+        defer { isResolvingNames = false }
+        while !unresolved.isEmpty, !Task.isCancelled {
+            let chunk = Array(unresolved.prefix(16))
+            unresolved.removeFirst(min(16, unresolved.count))
+            let names = await model.resolveVersionDisplayNames(for: app, externalVersionIDs: chunk)
+            guard !names.isEmpty else { break }
+            versions = versions.map { version in
+                guard let display = names[version.externalVersionID], !display.isEmpty else { return version }
+                return StoreVersion(
+                    externalVersionID: version.externalVersionID,
+                    displayVersion: display,
+                    isLatest: version.isLatest
+                )
+            }
+        }
     }
 }
