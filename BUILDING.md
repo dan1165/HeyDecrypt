@@ -117,7 +117,7 @@ Release notes contain only the current version's changes and fixes. Release titl
 To cut a release:
 
 ```bash
-# 1. Update Info.plist version/build, CHANGELOG.md and altstore.json + app-repo.json
+# 1. Update Info.plist version/build, CHANGELOG.md (reference related issues with (#N)) and altstore.json + app-repo.json
 make ipa   # optional local check; note the IPA size for the source files
 git add Info.plist altstore.json app-repo.json
 git commit -m "Release 1.0.1"
@@ -135,7 +135,7 @@ git push origin v1.0.1
 
 After a release, confirm the size in `altstore.json` and `app-repo.json` matches the published IPA; macOS CI builds can differ slightly from local builds.
 
-`CHANGELOG.md` is committed with a section per version. The release workflow extracts only the current version for the release notes and release asset.
+`CHANGELOG.md` is committed with a section per version. Every entry must reference its related GitHub issue number using `(#N)`. The release workflow extracts only the current version for the release notes and release asset, and rejects a section without an issue reference.
 
 ## In-app update check
 

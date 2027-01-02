@@ -108,7 +108,10 @@ jobs:
           match = re.search(pattern, text)
           if not match or not match.group(1).strip():
               raise SystemExit(f"CHANGELOG.md has no section for {version}")
-          print(match.group(1).strip())
+          notes = match.group(1).strip()
+          if not re.search(r"#[0-9]+", notes):
+              raise SystemExit(f"CHANGELOG.md section for {version} must reference an issue number like (#2)")
+          print(notes)
           PY
 
       - name: Publish GitHub release

@@ -1,9 +1,9 @@
 ## 1.3.1
 
-- Fixed the version picker hanging on “Loading Versions…” for apps with many releases.
-- Restored version numbers for older versions using batched metadata lookups.
-- Sped up older-version loading with URL-bag caching, concurrent metadata requests, and cached version names.
-- Unresolved older versions now show “Loading Version…” and then “Version Unavailable” instead of “Older Version”.
+- Fixed the version picker hanging on “Loading Versions…” for apps with many releases. (#2)
+- Restored version numbers for older versions using batched metadata lookups. (#2)
+- Sped up older-version loading with URL-bag caching, concurrent metadata requests, and cached version names. (#2)
+- Unresolved older versions now show “Loading Version…” and then “Version Unavailable” instead of “Older Version”. (#2)
 
 ## 1.3.0
 
