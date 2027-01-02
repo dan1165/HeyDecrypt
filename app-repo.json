@@ -21,7 +21,7 @@
       "category": "utilities",
       "version": "1.3.0",
       "versionDate": "2027-01-02T00:00:00Z",
-      "size": 14207293,
+      "size": 14372986,
       "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.3.0/HeyDecrypt-1.3.0-unsigned.ipa",
       "versions": [
         {
@@ -30,7 +30,7 @@
           "date": "2027-01-02",
           "localizedDescription": "Background notifications and Live Activities, Share Sheet import, persistent paused jobs with pause/resume, Wi-Fi Transfer, safer imports, and faster downloads and cancellation.",
           "downloadURL": "https://github.com/dan1165/HeyDecrypt/releases/download/v1.3.0/HeyDecrypt-1.3.0-unsigned.ipa",
-          "size": 14207293,
+          "size": 14372986,
           "minOSVersion": "16.0"
         },
         {
