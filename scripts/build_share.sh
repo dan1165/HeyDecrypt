@@ -24,12 +24,21 @@ if [ "$(uname -s)" = "Linux" ]; then
   export PATH="$SDK_BUNDLE/toolset/bin:$PATH"
   BIN_PATH="$(swift build --show-bin-path --triple arm64-apple-ios --toolset "$SDK_BUNDLE/toolset-swb.json" -c "$CONFIG")"
   swift build --triple arm64-apple-ios --toolset "$SDK_BUNDLE/toolset-swb.json" -c "$CONFIG" >/dev/null
+  OUT="$BIN_PATH/HeyDecryptShare"
 else
-  BIN_PATH="$(swift build --show-bin-path --swift-sdk arm64-apple-ios -c "$CONFIG")"
-  swift build --swift-sdk arm64-apple-ios -c "$CONFIG" >/dev/null
+  SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+  SWIFTC="$(xcrun --sdk iphoneos -f swiftc)"
+  OUT_DIR="$ROOT/build/extensions"
+  mkdir -p "$OUT_DIR"
+  OUT="$OUT_DIR/HeyDecryptShare"
+  "$SWIFTC" -target arm64-apple-ios16.0 -sdk "$SDK" -parse-as-library -O \
+    -module-name HeyDecryptShare -emit-executable -o "$OUT" \
+    "$SOURCE"/Sources/HeyDecryptShare/*.swift \
+    -framework UIKit -framework UniformTypeIdentifiers \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -Xlinker -rpath -Xlinker /usr/lib/swift
 fi
 
-OUT="$BIN_PATH/HeyDecryptShare"
 if [ ! -f "$OUT" ]; then
   echo "Share extension binary not produced at $OUT" >&2
   exit 1

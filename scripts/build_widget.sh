@@ -24,12 +24,20 @@ if [ "$(uname -s)" = "Linux" ]; then
   export PATH="$SDK_BUNDLE/toolset/bin:$PATH"
   BIN_PATH="$(swift build --show-bin-path --triple arm64-apple-ios --toolset "$SDK_BUNDLE/toolset-swb.json" -c "$CONFIG")"
   swift build --triple arm64-apple-ios --toolset "$SDK_BUNDLE/toolset-swb.json" -c "$CONFIG" >/dev/null
+  OUT="$BIN_PATH/HeyDecryptWidget"
 else
-  BIN_PATH="$(swift build --show-bin-path --swift-sdk arm64-apple-ios -c "$CONFIG")"
-  swift build --swift-sdk arm64-apple-ios -c "$CONFIG" >/dev/null
+  SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+  SWIFTC="$(xcrun --sdk iphoneos -f swiftc)"
+  OUT_DIR="$ROOT/build/extensions"
+  mkdir -p "$OUT_DIR"
+  OUT="$OUT_DIR/HeyDecryptWidget"
+  "$SWIFTC" -target arm64-apple-ios16.0 -sdk "$SDK" -parse-as-library -O \
+    -module-name HeyDecryptWidget -emit-executable -o "$OUT" \
+    "$WIDGET"/Sources/HeyDecryptWidget/*.swift \
+    -framework WidgetKit -framework SwiftUI -framework ActivityKit \
+    -Xlinker -rpath -Xlinker /usr/lib/swift
 fi
 
-OUT="$BIN_PATH/HeyDecryptWidget"
 if [ ! -f "$OUT" ]; then
   echo "Widget binary not produced at $OUT" >&2
   exit 1
